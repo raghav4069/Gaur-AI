@@ -87,6 +87,26 @@ class MainActivity : ComponentActivity() {
         getSharedPreferences("gaur_ai_$uid", MODE_PRIVATE).edit().remove("api_key_$provider").apply()
         runCatching { java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(apiKeyAlias(uid, provider)) }
     }
+
+    private fun providerKeyRequest(token: String, action: String, provider: String, password: String, apiKey: String = ""): JSONObject {
+        val connection = (java.net.URL("https://gaur-ai-api.rgaur8321.workers.dev/provider-keys").openConnection() as java.net.HttpURLConnection)
+        connection.requestMethod = "POST"
+        connection.connectTimeout = 20000
+        connection.readTimeout = 30000
+        connection.doOutput = true
+        connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+        connection.setRequestProperty("Authorization", "Bearer $token")
+        val body = JSONObject().put("action", action).put("provider", provider).put("password", password)
+        if (action == "save") body.put("apiKey", apiKey)
+        connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+        val code = connection.responseCode
+        val raw = (if (code in 200..299) connection.inputStream else connection.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
+        connection.disconnect()
+        val result = JSONObject(raw.ifBlank { "{}" })
+        if (code !in 200..299) throw Exception(result.optString("error", "API key request failed."))
+        return result
+    }
+
     private fun save(messages: List<ChatMessage>, uid: String) {
         val a = JSONArray()
         messages.forEach { a.put(JSONObject().put("role", it.role).put("text", it.text)) }
@@ -188,6 +208,9 @@ class MainActivity : ComponentActivity() {
             var keyProvider by remember { mutableStateOf("rewind") }
             var keyInput by remember { mutableStateOf("") }
             var showKeyText by remember { mutableStateOf(false) }
+            var keyPassword by remember { mutableStateOf("") }
+            var keyBusy by remember { mutableStateOf(false) }
+            var keyStatus by remember { mutableStateOf("") }
             val themeColors = listOf("Blue" to Color(0xFF5795FF), "Light blue" to Color(0xFFB6C8FF), "Lime" to Color(0xFFC7E85B), "Green" to Color(0xFF55C98A))
             val appAccent = themeColors.firstOrNull { it.first == themeName }?.second ?: Accent
             var selectedAgent by remember { mutableStateOf("assistant") }
@@ -522,7 +545,7 @@ class MainActivity : ComponentActivity() {
                                                 val apiKey = if (provider == "cloudflare") "" else readApiKey(activeUid, provider)
                                                 if (provider != "cloudflare" && apiKey.isBlank()) throw Exception("Add the selected provider's API key in Settings first.")
                                                 val requestBody = JSONObject().put("messages", payload).put("agent", activeAgent)
-                                                    .put("provider", provider).put("apiKey", apiKey).toString()
+                                                    .put("provider", provider).toString()
                                                 val connection = (java.net.URL("https://gaur-ai-api.rgaur8321.workers.dev/chat").openConnection() as java.net.HttpURLConnection)
                                                 connection.requestMethod = "POST"
                                                 connection.connectTimeout = 30000
@@ -683,7 +706,7 @@ class MainActivity : ComponentActivity() {
                                 keyInput = signedInUser?.uid?.let { readApiKey(it, keyProvider) } ?: ""
                                 showKeyManager = true
                             }, modifier = Modifier.fillMaxWidth()) { Text("Manage API keys", color = appAccent) }
-                            Text("Keys are encrypted on this device using Android Keystore and are sent over HTTPS only when you use that provider. They are not saved in Gaur AI's server database.", color = Muted, fontSize = 11.sp)
+                            Text("API keys are encrypted in your Cloudflare account and shared across your signed-in devices. Enter your Gaur password to view, save or remove a key.", color = Muted, fontSize = 11.sp)
                             Divider(color = Color(0xFF353840))
                             Text("Gaur credits", color = Color.White, fontWeight = FontWeight.SemiBold)
                             Text(creditsBalance?.let { "$it / 10,000 credits remaining" } ?: "Loading your account credits…", color = appAccent, fontSize = 14.sp)
@@ -721,42 +744,80 @@ class MainActivity : ComponentActivity() {
                     dismissButton = { TextButton(onClick = { showSettings = false }) { Text("Close", color = Muted) } }
                 )
             }
+
             if (showKeyManager) {
                 AlertDialog(
-                    onDismissRequest = { showKeyManager = false },
+                    onDismissRequest = { if (!keyBusy) showKeyManager = false },
                     containerColor = Panel,
-                    title = { Text("API key manager", color = Color.White) },
+                    title = { Text("Cloud API key vault", color = Color.White) },
                     text = {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             providerOptions.filter { it.first != "cloudflare" }.forEach { option ->
                                 Row(Modifier.fillMaxWidth().clickable {
                                     keyProvider = option.first
-                                    keyInput = signedInUser?.uid?.let { readApiKey(it, option.first) } ?: ""
+                                    keyInput = ""
                                     showKeyText = false
+                                    keyStatus = ""
                                 }.padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                                     RadioButton(selected = keyProvider == option.first, onClick = {
                                         keyProvider = option.first
-                                        keyInput = signedInUser?.uid?.let { readApiKey(it, option.first) } ?: ""
+                                        keyInput = ""
                                         showKeyText = false
+                                        keyStatus = ""
                                     })
                                     Text(option.second, color = Color.White, fontSize = 13.sp)
                                 }
                             }
-                            OutlinedTextField(value = keyInput, onValueChange = { keyInput = it }, modifier = Modifier.fillMaxWidth(),
-                                singleLine = true, label = { Text("API key") },
-                                visualTransformation = if (showKeyText) androidx.compose.ui.text.input.VisualTransformation.None else androidx.compose.ui.text.input.PasswordVisualTransformation(),
-                                trailingIcon = { TextButton(onClick = { showKeyText = !showKeyText }) { Text(if (showKeyText) "Hide" else "Show", color = appAccent) } })
-                            Text("Do not share API keys or commit them to GitHub.", color = Muted, fontSize = 10.sp)
+                            OutlinedTextField(value = keyPassword, onValueChange = { keyPassword = it.take(128) }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("Gaur account password") }, visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
+                            OutlinedTextField(value = keyInput, onValueChange = { keyInput = it }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("Provider API key") }, visualTransformation = if (showKeyText) androidx.compose.ui.text.input.VisualTransformation.None else androidx.compose.ui.text.input.PasswordVisualTransformation(), trailingIcon = { TextButton(onClick = { showKeyText = !showKeyText }) { Text(if (showKeyText) "Hide" else "Show", color = appAccent) } })
+                            Text("Unlock first to view an existing key. Keys are encrypted in Cloudflare and are never included in GitHub source code.", color = Muted, fontSize = 10.sp)
+                            if (keyStatus.isNotBlank()) Text(keyStatus, color = appAccent, fontSize = 11.sp)
                         }
                     },
                     confirmButton = {
-                        TextButton(onClick = {
-                            signedInUser?.uid?.let { uid -> if (keyInput.isBlank()) removeApiKey(uid, keyProvider) else saveApiKey(uid, keyProvider, keyInput.trim()) }
-                            showKeyManager = false
-                        }) { Text("Save key", color = appAccent) }
+                        Row {
+                            TextButton(enabled = !keyBusy && keyPassword.length >= 8, onClick = {
+                                val token = sessionToken; val provider = keyProvider; val password = keyPassword
+                                keyBusy = true; keyStatus = "Checking password…"
+                                Thread {
+                                    try {
+                                        val result = providerKeyRequest(token, "get", provider, password)
+                                        runOnUiThread { keyInput = result.optString("apiKey", ""); keyStatus = "Key unlocked."; showKeyText = false; keyBusy = false }
+                                    } catch (e: Exception) {
+                                        runOnUiThread { keyStatus = e.message ?: "Could not unlock key."; keyBusy = false }
+                                    }
+                                }.start()
+                            }) { Text("Unlock", color = appAccent) }
+                            TextButton(enabled = !keyBusy && keyPassword.length >= 8 && keyInput.isNotBlank(), onClick = {
+                                val token = sessionToken; val provider = keyProvider; val password = keyPassword; val value = keyInput.trim()
+                                keyBusy = true; keyStatus = "Encrypting and saving to Cloudflare…"
+                                Thread {
+                                    try {
+                                        providerKeyRequest(token, "save", provider, password, value)
+                                        runOnUiThread { keyStatus = "Saved securely to your Gaur account."; keyBusy = false }
+                                    } catch (e: Exception) {
+                                        runOnUiThread { keyStatus = e.message ?: "Could not save key."; keyBusy = false }
+                                    }
+                                }.start()
+                            }) { Text("Save", color = appAccent) }
+                        }
                     },
                     dismissButton = {
-                        TextButton(onClick = { signedInUser?.uid?.let { removeApiKey(it, keyProvider) }; keyInput = "" }) { Text("Remove", color = Color(0xFFFF8A8A)) }
+                        Row {
+                            TextButton(enabled = !keyBusy && keyPassword.length >= 8, onClick = {
+                                val token = sessionToken; val provider = keyProvider; val password = keyPassword
+                                keyBusy = true; keyStatus = "Removing key…"
+                                Thread {
+                                    try {
+                                        providerKeyRequest(token, "delete", provider, password)
+                                        runOnUiThread { keyInput = ""; keyStatus = "Key removed from Cloudflare."; keyBusy = false }
+                                    } catch (e: Exception) {
+                                        runOnUiThread { keyStatus = e.message ?: "Could not remove key."; keyBusy = false }
+                                    }
+                                }.start()
+                            }) { Text("Remove", color = Color(0xFFFF8A8A)) }
+                            TextButton(enabled = !keyBusy, onClick = { showKeyManager = false }) { Text("Close", color = Muted) }
+                        }
                     }
                 )
             }
