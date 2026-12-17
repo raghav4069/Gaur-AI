@@ -96,7 +96,7 @@ export default {
       try { return await usernameAuth(request,env,url.pathname==="/register"?"register":"login"); }
       catch (error) {
         console.error("Gaur AI account endpoint failed:", error);
-        return json({error:"Account service is temporarily unavailable. Please try again.", diagnostic:String(error?.message || error).slice(0,180)},503);
+        const detail = String(error?.message || error).slice(0,180); return json({error:"Account service is temporarily unavailable. Diagnostic: " + detail},503);
       }
     }
     if (request.method === "GET" && url.pathname === "/health") return json({ ok: true, app: "Gaur AI", agents: Object.keys(AGENTS) });
