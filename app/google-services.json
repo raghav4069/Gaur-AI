@@ -1,0 +1,39 @@
+{
+  "project_info": {
+    "project_number": "1095443447287",
+    "project_id": "shadex-642a5",
+    "storage_bucket": "shadex-642a5.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1095443447287:android:e16ba6d626ed84470cc2f2",
+        "android_client_info": {
+          "package_name": "Shadex.r21"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "1095443447287-4cl2t0q6do8envlacuh1qhb6g8qle3cb.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCj0xaqZMH59Y5WJFhPlxNpTsJMIFvrmoU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "1095443447287-4cl2t0q6do8envlacuh1qhb6g8qle3cb.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
