@@ -32,7 +32,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.google.mediapipe.tasks.genai.llminference.LlmInference
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -46,7 +45,7 @@ private val Accent = Color(0xFFB6C8FF)
 data class ChatMessage(val role: String, val text: String)
 
 class MainActivity : ComponentActivity() {
-    private var engine: LlmInference? = null
+    private var engine: LiteRtRuntime? = null
     private var loadedMode: String? = null
     private val prefs by lazy { getSharedPreferences("gaur_ai", MODE_PRIVATE) }
 
@@ -84,30 +83,27 @@ class MainActivity : ComponentActivity() {
 
             val pickModel = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
                 if (uri != null) {
-                    runCatching {
-                        contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    }
-                    status = "Copying model to this device…"
-                    val dest = File(filesDir, if (mode == "Lite") "lite.task" else "advanced.task")
-                    runCatching {
-                        contentResolver.openInputStream(uri)!!.use { input ->
-                            dest.outputStream().use { output -> input.copyTo(output) }
+                    val displayPath = uri.lastPathSegment.orEmpty()
+                    if (!displayPath.endsWith(".litertlm", ignoreCase = true)) {
+                        status = "Please select a .litertlm model file from your Downloads."
+                    } else {
+                        val dest = File(filesDir, if (mode == "Lite") "lite.litertlm" else "advanced.litertlm")
+                        status = "Importing and loading $mode model…"
+                        busy = true
+                        if (engine == null) engine = LiteRtRuntime()
+                        engine!!.loadModel(uri, contentResolver, dest, cacheDir.absolutePath, messages) { error ->
+                            runOnUiThread {
+                                busy = false
+                                if (error == null) {
+                                    loadedMode = mode
+                                    modelReady = true
+                                    status = "$mode model ready • Running offline on this device"
+                                } else {
+                                    modelReady = false
+                                    status = "Model load failed: $error"
+                                }
+                            }
                         }
-                        engine?.close()
-                        engine = LlmInference.createFromOptions(
-                            this@MainActivity,
-                            LlmInference.LlmInferenceOptions.builder()
-                                .setModelPath(dest.absolutePath)
-                                .setMaxTokens(512)
-                                .build()
-                        )
-                        loadedMode = mode
-                    }.onSuccess {
-                        modelReady = true
-                        status = "$mode model ready • Running on this device"
-                    }.onFailure {
-                        modelReady = false
-                        status = "Could not load model: ${it.message ?: "unsupported model"}"
                     }
                 }
             }
@@ -169,14 +165,14 @@ class MainActivity : ComponentActivity() {
                         ) {
                             ModePill("Lite", mode == "Lite") {
                                 mode = "Lite"
-                                modelReady = loadedMode == "Lite" && File(filesDir, "lite.task").exists()
-                                status = if (modelReady) "Lite model ready • On-device" else "Select a Lite .task model."
+                                modelReady = loadedMode == "Lite" && File(filesDir, "lite.litertlm").exists()
+                                status = if (modelReady) "Lite model ready • On-device" else "Tap Load model to choose a Lite .litertlm file."
                             }
                             Spacer(Modifier.width(8.dp))
                             ModePill("Advanced", mode == "Advanced") {
                                 mode = "Advanced"
-                                modelReady = loadedMode == "Advanced" && File(filesDir, "advanced.task").exists()
-                                status = if (modelReady) "Advanced model ready • On-device" else "Select an Advanced .task model."
+                                modelReady = loadedMode == "Advanced" && File(filesDir, "advanced.litertlm").exists()
+                                status = if (modelReady) "Advanced model ready • On-device" else "Tap Load model to choose an Advanced .litertlm file."
                             }
                             Spacer(Modifier.weight(1f))
                             TextButton(onClick = { pickModel.launch(arrayOf("*/*")) }) {
@@ -261,20 +257,20 @@ class MainActivity : ComponentActivity() {
                                         messages = messages + ChatMessage("user", q)
                                         save(messages)
                                         busy = true
-                                        Thread {
-                                            val answer = try {
-                                                if (engine == null || loadedMode != mode) {
-                                                    "Please load a compatible .task model for $mode mode first. Gaur AI does not use an online API."
-                                                } else engine!!.generateResponse(q)
-                                            } catch (e: Exception) {
-                                                "I couldn't generate a response: ${e.message ?: "model error"}"
+                                        if (engine == null || loadedMode != mode) {
+                                            val answer = "Please load a compatible .litertlm model for $mode mode first. Gaur AI does not use an online API."
+                                            messages = messages + ChatMessage("assistant", answer)
+                                            save(messages)
+                                            busy = false
+                                        } else {
+                                            engine!!.send(q) { answer ->
+                                                runOnUiThread {
+                                                    messages = messages + ChatMessage("assistant", answer)
+                                                    save(messages)
+                                                    busy = false
+                                                }
                                             }
-                                            runOnUiThread {
-                                                messages = messages + ChatMessage("assistant", answer)
-                                                save(messages)
-                                                busy = false
-                                            }
-                                        }.start()
+                                        }
                                     },
                                     modifier = Modifier.size(42.dp).background(if (prompt.isNotBlank() && !busy) Accent else Color(0xFF44474E), CircleShape)
                                 ) {
