@@ -2,6 +2,12 @@ package Shadex.r21
 
 import android.net.Uri
 import android.os.Bundle
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.spec.GCMParameterSpec
 import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -47,6 +53,40 @@ data class ChatConversation(val id: String, val title: String, val messages: Lis
 data class GaurAccount(val uid: String, val username: String)
 
 class MainActivity : ComponentActivity() {
+    private fun apiKeyAlias(uid: String, provider: String) = "gaur_api_" + uid.replace(Regex("[^A-Za-z0-9_]"), "_") + "_" + provider
+
+    private fun saveApiKey(uid: String, provider: String, value: String) {
+        val alias = apiKeyAlias(uid, provider)
+        val store = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        var secret = store.getKey(alias, null) as? javax.crypto.SecretKey
+        if (secret == null) {
+            val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+            generator.init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setRandomizedEncryptionRequired(true).build())
+            secret = generator.generateKey()
+        }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, secret)
+        val packed = cipher.iv + cipher.doFinal(value.toByteArray(Charsets.UTF_8))
+        getSharedPreferences("gaur_ai_$uid", MODE_PRIVATE).edit().putString("api_key_$provider", Base64.encodeToString(packed, Base64.NO_WRAP)).apply()
+    }
+
+    private fun readApiKey(uid: String, provider: String): String = runCatching {
+        val packed = Base64.decode(getSharedPreferences("gaur_ai_$uid", MODE_PRIVATE).getString("api_key_$provider", null), Base64.NO_WRAP)
+        val iv = packed.copyOfRange(0, 12)
+        val encrypted = packed.copyOfRange(12, packed.size)
+        val store = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val secret = store.getKey(apiKeyAlias(uid, provider), null) as javax.crypto.SecretKey
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, secret, GCMParameterSpec(128, iv))
+        String(cipher.doFinal(encrypted), Charsets.UTF_8)
+    }.getOrDefault("")
+
+    private fun removeApiKey(uid: String, provider: String) {
+        getSharedPreferences("gaur_ai_$uid", MODE_PRIVATE).edit().remove("api_key_$provider").apply()
+        runCatching { java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(apiKeyAlias(uid, provider)) }
+    }
     private fun save(messages: List<ChatMessage>, uid: String) {
         val a = JSONArray()
         messages.forEach { a.put(JSONObject().put("role", it.role).put("text", it.text)) }
@@ -104,6 +144,13 @@ class MainActivity : ComponentActivity() {
             var renameTarget by remember { mutableStateOf<String?>(null) }
             var renameText by remember { mutableStateOf("") }
             var themeName by remember { mutableStateOf("Light blue") }
+            val providerOptions = listOf("cloudflare" to "Cloudflare Workers AI", "rewind" to "Rewind", "gemini" to "Google Gemini", "openai" to "OpenAI", "grok" to "Grok (xAI)", "claude" to "Claude (Anthropic)")
+            var selectedProvider by remember { mutableStateOf("cloudflare") }
+            var providerMenuExpanded by remember { mutableStateOf(false) }
+            var showKeyManager by remember { mutableStateOf(false) }
+            var keyProvider by remember { mutableStateOf("rewind") }
+            var keyInput by remember { mutableStateOf("") }
+            var showKeyText by remember { mutableStateOf(false) }
             val themeColors = listOf("Blue" to Color(0xFF5795FF), "Light blue" to Color(0xFFB6C8FF), "Lime" to Color(0xFFC7E85B), "Green" to Color(0xFF55C98A))
             val appAccent = themeColors.firstOrNull { it.first == themeName }?.second ?: Accent
             var selectedAgent by remember { mutableStateOf("assistant") }
@@ -141,7 +188,9 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(signedInUser?.uid) {
                 val uid = signedInUser?.uid
                 if (uid != null) {
-                    themeName = getSharedPreferences("gaur_ai_$uid", MODE_PRIVATE).getString("theme", "Light blue") ?: "Light blue"
+                    val prefs = getSharedPreferences("gaur_ai_$uid", MODE_PRIVATE)
+                    themeName = prefs.getString("theme", "Light blue") ?: "Light blue"
+                    selectedProvider = prefs.getString("provider", "cloudflare") ?: "cloudflare"
                 }
             }
             LaunchedEffect(showSettings, signedInUser?.uid) {
@@ -389,7 +438,11 @@ class MainActivity : ComponentActivity() {
                                                         .put("content", item.text))
                                                 }
                                                 val idToken = sessionToken.ifBlank { throw Exception("Please sign in again.") }
-                                                val requestBody = JSONObject().put("messages", payload).put("agent", activeAgent).toString()
+                                                val provider = selectedProvider
+                                                val apiKey = if (provider == "cloudflare") "" else readApiKey(activeUid, provider)
+                                                if (provider != "cloudflare" && apiKey.isBlank()) throw Exception("Add the selected provider's API key in Settings first.")
+                                                val requestBody = JSONObject().put("messages", payload).put("agent", activeAgent)
+                                                    .put("provider", provider).put("apiKey", apiKey).toString()
                                                 val connection = (java.net.URL("https://gaur-ai-api.rgaur8321.workers.dev/chat").openConnection() as java.net.HttpURLConnection)
                                                 connection.requestMethod = "POST"
                                                 connection.connectTimeout = 30000
@@ -528,9 +581,29 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                             Divider(color = Color(0xFF353840))
-                            Text("AI service", color = Color.White, fontWeight = FontWeight.SemiBold)
-                            Text("Online AI powered by Cloudflare Workers AI. An internet connection is required. Chat messages are sent to the AI service to generate replies.", color = Muted)
-                            Text("Models: Gemma 4 + GLM-4.7-Flash (Cloudflare-hosted open models; not ChatGPT itself)", color = Muted, fontSize = 12.sp)
+                            Text("AI provider", color = Color.White, fontWeight = FontWeight.SemiBold)
+                            Text("Cloudflare Workers AI is the default. Select another provider to use your own API key.", color = Muted, fontSize = 12.sp)
+                            Box {
+                                OutlinedButton(onClick = { providerMenuExpanded = true }, modifier = Modifier.fillMaxWidth()) {
+                                    Text(providerOptions.firstOrNull { it.first == selectedProvider }?.second ?: "Cloudflare Workers AI", color = appAccent)
+                                }
+                                DropdownMenu(expanded = providerMenuExpanded, onDismissRequest = { providerMenuExpanded = false }) {
+                                    providerOptions.forEach { option ->
+                                        DropdownMenuItem(text = { Text(option.second) }, onClick = {
+                                            selectedProvider = option.first
+                                            signedInUser?.uid?.let { getSharedPreferences("gaur_ai_$it", MODE_PRIVATE).edit().putString("provider", option.first).apply() }
+                                            providerMenuExpanded = false
+                                        })
+                                    }
+                                }
+                            }
+                            if (selectedProvider != "cloudflare") Text("Your chosen provider may charge separately for API usage. Gaur credits still apply to successful replies.", color = Muted, fontSize = 11.sp)
+                            OutlinedButton(onClick = {
+                                keyProvider = if (selectedProvider == "cloudflare") "rewind" else selectedProvider
+                                keyInput = signedInUser?.uid?.let { readApiKey(it, keyProvider) } ?: ""
+                                showKeyManager = true
+                            }, modifier = Modifier.fillMaxWidth()) { Text("Manage API keys", color = appAccent) }
+                            Text("Keys are encrypted on this device using Android Keystore and are sent over HTTPS only when you use that provider. They are not saved in Gaur AI's server database.", color = Muted, fontSize = 11.sp)
                             Divider(color = Color(0xFF353840))
                             Text("Gaur credits", color = Color.White, fontWeight = FontWeight.SemiBold)
                             Text(creditsBalance?.let { "$it / 10,000 credits remaining" } ?: "Loading your account credits…", color = appAccent, fontSize = 14.sp)
@@ -566,6 +639,45 @@ class MainActivity : ComponentActivity() {
                     },
                     confirmButton = { TextButton(onClick = { showSettings = false }) { Text("Done", color = appAccent) } },
                     dismissButton = { TextButton(onClick = { showSettings = false }) { Text("Close", color = Muted) } }
+                )
+            }
+            if (showKeyManager) {
+                AlertDialog(
+                    onDismissRequest = { showKeyManager = false },
+                    containerColor = Panel,
+                    title = { Text("API key manager", color = Color.White) },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            providerOptions.filter { it.first != "cloudflare" }.forEach { option ->
+                                Row(Modifier.fillMaxWidth().clickable {
+                                    keyProvider = option.first
+                                    keyInput = signedInUser?.uid?.let { readApiKey(it, option.first) } ?: ""
+                                    showKeyText = false
+                                }.padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    RadioButton(selected = keyProvider == option.first, onClick = {
+                                        keyProvider = option.first
+                                        keyInput = signedInUser?.uid?.let { readApiKey(it, option.first) } ?: ""
+                                        showKeyText = false
+                                    })
+                                    Text(option.second, color = Color.White, fontSize = 13.sp)
+                                }
+                            }
+                            OutlinedTextField(value = keyInput, onValueChange = { keyInput = it }, modifier = Modifier.fillMaxWidth(),
+                                singleLine = true, label = { Text("API key") },
+                                visualTransformation = if (showKeyText) androidx.compose.ui.text.input.VisualTransformation.None else androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                                trailingIcon = { TextButton(onClick = { showKeyText = !showKeyText }) { Text(if (showKeyText) "Hide" else "Show", color = appAccent) } })
+                            Text("Do not share API keys or commit them to GitHub.", color = Muted, fontSize = 10.sp)
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            signedInUser?.uid?.let { uid -> if (keyInput.isBlank()) removeApiKey(uid, keyProvider) else saveApiKey(uid, keyProvider, keyInput.trim()) }
+                            showKeyManager = false
+                        }) { Text("Save key", color = appAccent) }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { signedInUser?.uid?.let { removeApiKey(it, keyProvider) }; keyInput = "" }) { Text("Remove", color = Color(0xFFFF8A8A)) }
+                    }
                 )
             }
         }
