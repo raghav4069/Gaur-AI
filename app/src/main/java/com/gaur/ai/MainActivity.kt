@@ -43,6 +43,7 @@ private val Muted = Color(0xFF9B9DA5)
 private val Accent = Color(0xFFB6C8FF)
 
 data class ChatMessage(val role: String, val text: String)
+data class ChatConversation(val id: String, val title: String, val messages: List<ChatMessage>)
 data class GaurAccount(val uid: String, val username: String)
 
 class MainActivity : ComponentActivity() {
@@ -60,12 +61,51 @@ class MainActivity : ComponentActivity() {
         }
     }.getOrDefault(emptyList())
 
+    private fun saveConversations(uid: String, chats: List<ChatConversation>) {
+        val root = JSONArray()
+        chats.forEach { chat ->
+            val msgs = JSONArray()
+            chat.messages.forEach { msgs.put(JSONObject().put("role", it.role).put("text", it.text)) }
+            root.put(JSONObject().put("id", chat.id).put("title", chat.title).put("messages", msgs))
+        }
+        getSharedPreferences("gaur_ai_$uid", MODE_PRIVATE).edit().putString("conversations", root.toString()).apply()
+    }
+
+    private fun loadConversations(uid: String): List<ChatConversation> = runCatching {
+        val prefs = getSharedPreferences("gaur_ai_$uid", MODE_PRIVATE)
+        val raw = prefs.getString("conversations", null)
+        if (raw.isNullOrBlank()) {
+            val old = load(uid)
+            if (old.isEmpty()) emptyList() else listOf(ChatConversation(java.util.UUID.randomUUID().toString(), old.firstOrNull { it.role == "user" }?.text?.take(36) ?: "Previous chat", old))
+        } else {
+            val root = JSONArray(raw)
+            (0 until root.length()).map { i ->
+                val item = root.getJSONObject(i)
+                val arr = item.optJSONArray("messages") ?: JSONArray()
+                val msgs = (0 until arr.length()).map { j ->
+                    val msg = arr.getJSONObject(j)
+                    ChatMessage(msg.getString("role"), msg.getString("text"))
+                }
+                ChatConversation(item.getString("id"), item.optString("title", "New chat"), msgs)
+            }
+        }
+    }.getOrDefault(emptyList())
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.statusBarColor = android.graphics.Color.rgb(16, 17, 20)
         window.navigationBarColor = android.graphics.Color.rgb(16, 17, 20)
         setContent {
             var messages by remember { mutableStateOf(emptyList<ChatMessage>()) }
+            var conversations by remember { mutableStateOf(emptyList<ChatConversation>()) }
+            var activeChatId by remember { mutableStateOf("") }
+            var showHistory by remember { mutableStateOf(false) }
+            var historySearch by remember { mutableStateOf("") }
+            var renameTarget by remember { mutableStateOf<String?>(null) }
+            var renameText by remember { mutableStateOf("") }
+            var themeName by remember { mutableStateOf("Light blue") }
+            val themeColors = listOf("Blue" to Color(0xFF5795FF), "Light blue" to Color(0xFFB6C8FF), "Lime" to Color(0xFFC7E85B), "Green" to Color(0xFF55C98A))
+            val appAccent = themeColors.firstOrNull { it.first == themeName }?.second ?: Accent
             var selectedAgent by remember { mutableStateOf("assistant") }
             var agentMenuExpanded by remember { mutableStateOf(false) }
             var creditsBalance by remember { mutableStateOf<Int?>(null) }
@@ -88,8 +128,21 @@ class MainActivity : ComponentActivity() {
             var authError by remember { mutableStateOf<String?>(null) }
             LaunchedEffect(signedInUser?.uid) {
                 val uid = signedInUser?.uid
-                messages = if (uid == null) emptyList() else load(uid)
+                conversations = if (uid == null) emptyList() else loadConversations(uid)
+                if (conversations.isEmpty() && uid != null) {
+                    val legacy = load(uid)
+                    val first = ChatConversation(java.util.UUID.randomUUID().toString(), "New chat", legacy)
+                    conversations = listOf(first)
+                }
+                activeChatId = conversations.firstOrNull()?.id ?: ""
+                messages = conversations.firstOrNull()?.messages ?: emptyList()
                 creditsBalance = null
+            }
+            LaunchedEffect(signedInUser?.uid) {
+                val uid = signedInUser?.uid
+                if (uid != null) {
+                    themeName = getSharedPreferences("gaur_ai_$uid", MODE_PRIVATE).getString("theme", "Light blue") ?: "Light blue"
+                }
             }
             LaunchedEffect(showSettings, signedInUser?.uid) {
                 val uid = signedInUser?.uid
@@ -139,7 +192,7 @@ class MainActivity : ComponentActivity() {
             }
 
             MaterialTheme(colorScheme = darkColorScheme(
-                primary = Accent,
+                primary = appAccent,
                 secondary = Color(0xFFB8A7F8),
                 background = Ink,
                 surface = Panel,
@@ -198,6 +251,19 @@ class MainActivity : ComponentActivity() {
                             Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            IconButton(onClick = { showMenu = true }) { Icon(Icons.Default.Menu, "Open menu", tint = Color.White) }
+                            DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+                                DropdownMenuItem(text = { Text("New chat") }, onClick = {
+                                    val fresh = ChatConversation(java.util.UUID.randomUUID().toString(), "New chat", emptyList())
+                                    conversations = listOf(fresh) + conversations
+                                    activeChatId = fresh.id
+                                    messages = emptyList()
+                                    signedInUser?.uid?.let { saveConversations(it, conversations) }
+                                    showMenu = false
+                                })
+                                DropdownMenuItem(text = { Text("Chat history") }, onClick = { showHistory = true; showMenu = false })
+                                DropdownMenuItem(text = { Text("Settings") }, onClick = { showSettings = true; showMenu = false })
+                            }
                             Surface(color = Color(0xFF263B32), shape = RoundedCornerShape(50)) {
                                 Text("●  Online", Modifier.padding(horizontal = 11.dp, vertical = 6.dp), color = Color(0xFF9DE2B8), fontSize = 11.sp)
                             }
@@ -206,7 +272,7 @@ class MainActivity : ComponentActivity() {
                             Spacer(Modifier.weight(1f))
                             Box {
                                 TextButton(onClick = { agentMenuExpanded = true }) {
-                                    Text("✦ " + (listOf("assistant" to "Assistant", "study" to "Study", "think" to "Think", "code" to "Code", "writer" to "Writer", "translator" to "Translate", "research" to "Research").firstOrNull { it.first == selectedAgent }?.second ?: "Assistant") + " ▾", color = Accent, fontSize = 11.sp)
+                                    Text("✦ " + (listOf("assistant" to "Assistant", "study" to "Study", "think" to "Think", "code" to "Code", "writer" to "Writer", "translator" to "Translate", "research" to "Research").firstOrNull { it.first == selectedAgent }?.second ?: "Assistant") + " ▾", color = appAccent, fontSize = 11.sp)
                                 }
                                 DropdownMenu(expanded = agentMenuExpanded, onDismissRequest = { agentMenuExpanded = false }) {
                                     listOf("assistant" to "Gaur Assistant", "study" to "Gaur Study Agent", "think" to "Gaur Think Agent", "code" to "Gaur Code Agent", "writer" to "Gaur Writer Agent", "translator" to "Gaur Translator Agent", "research" to "Gaur Research Agent").forEach { item ->
@@ -297,7 +363,7 @@ class MainActivity : ComponentActivity() {
                                         unfocusedContainerColor = Color.Transparent,
                                         focusedIndicatorColor = Color.Transparent,
                                         unfocusedIndicatorColor = Color.Transparent,
-                                        cursorColor = Accent
+                                        cursorColor = appAccent
                                     )
                                 )
                                 IconButton(
@@ -310,6 +376,8 @@ class MainActivity : ComponentActivity() {
                                         val activeUid = signedInUser?.uid ?: return@IconButton
                                         val activeAgent = selectedAgent
                                         save(history, activeUid)
+                                        conversations = conversations.map { c -> if (c.id == activeChatId) c.copy(messages = history, title = if (c.title == "New chat") q.take(36) else c.title) else c }
+                                        saveConversations(activeUid, conversations)
                                         busy = true
                                         status = "Connecting to Gaur AI…"
                                         Thread {
@@ -341,6 +409,10 @@ class MainActivity : ComponentActivity() {
                                                     messages = messages + ChatMessage("assistant", answer)
                                                     if (response.has("credits")) creditsBalance = response.optInt("credits")
                                                     save(messages, activeUid)
+                                                    conversations = conversations.map { c -> if (c.id == activeChatId) c.copy(messages = messages) else c }
+                                                    saveConversations(activeUid, conversations)
+                                                    conversations = conversations.map { c -> if (c.id == activeChatId) c.copy(messages = messages) else c }
+                                                    saveConversations(activeUid, conversations)
                                                     busy = false
                                                     status = "Online AI • Ready"
                                                 }
@@ -354,7 +426,7 @@ class MainActivity : ComponentActivity() {
                                             }
                                         }.start()
                                     },
-                                    modifier = Modifier.size(42.dp).background(if (prompt.isNotBlank() && !busy) Accent else Color(0xFF44474E), CircleShape)
+                                    modifier = Modifier.size(42.dp).background(if (prompt.isNotBlank() && !busy) appAccent else Color(0xFF44474E), CircleShape)
                                 ) {
                                     Icon(Icons.Default.ArrowUpward, "Send", tint = Color(0xFF17191D))
                                 }
@@ -372,6 +444,57 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+            if (showHistory) {
+                AlertDialog(
+                    onDismissRequest = { showHistory = false },
+                    containerColor = Panel,
+                    title = { Text("Chat history", color = Color.White) },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(value = historySearch, onValueChange = { historySearch = it }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("Search chats") })
+                            LazyColumn(modifier = Modifier.heightIn(max = 390.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                items(conversations.filter { it.title.contains(historySearch, true) }) { chat ->
+                                    Column(Modifier.fillMaxWidth().background(Color(0xFF25272C), RoundedCornerShape(12.dp)).padding(10.dp)) {
+                                        TextButton(onClick = {
+                                            activeChatId = chat.id
+                                            messages = chat.messages
+                                            showHistory = false
+                                        }) { Text(chat.title, color = Color.White) }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            TextButton(onClick = { renameTarget = chat.id; renameText = chat.title }) { Text("Rename", color = appAccent) }
+                                            TextButton(onClick = {
+                                                conversations = conversations.filterNot { it.id == chat.id }
+                                                if (activeChatId == chat.id) {
+                                                    val next = conversations.firstOrNull()
+                                                    activeChatId = next?.id ?: ""
+                                                    messages = next?.messages ?: emptyList()
+                                                }
+                                                signedInUser?.uid?.let { saveConversations(it, conversations) }
+                                            }) { Text("Delete", color = Color(0xFFFF8A8A)) }
+                                        }
+                                    }
+                                }
+                            }
+                            if (conversations.isEmpty()) Text("No saved chats yet.", color = Muted)
+                        }
+                    },
+                    confirmButton = { TextButton(onClick = { showHistory = false }) { Text("Done", color = appAccent) } }
+                )
+            }
+            if (renameTarget != null) {
+                AlertDialog(
+                    onDismissRequest = { renameTarget = null },
+                    containerColor = Panel,
+                    title = { Text("Rename chat", color = Color.White) },
+                    text = { OutlinedTextField(value = renameText, onValueChange = { renameText = it.take(60) }, singleLine = true, label = { Text("Chat name") }) },
+                    confirmButton = { TextButton(onClick = {
+                        conversations = conversations.map { if (it.id == renameTarget) it.copy(title = renameText.ifBlank { "New chat" }) else it }
+                        signedInUser?.uid?.let { saveConversations(it, conversations) }
+                        renameTarget = null
+                    }) { Text("Save", color = appAccent) } },
+                    dismissButton = { TextButton(onClick = { renameTarget = null }) { Text("Cancel", color = Muted) } }
+                )
+            }
             if (showSettings) {
                 AlertDialog(
                     onDismissRequest = { showSettings = false },
@@ -379,12 +502,31 @@ class MainActivity : ComponentActivity() {
                     title = { Text("Gaur AI settings", color = Color.White) },
                     text = {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("Appearance", color = Color.White, fontWeight = FontWeight.SemiBold)
+                            Text("Choose your accent colour", color = Muted, fontSize = 12.sp)
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                themeColors.forEach { option ->
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Surface(
+                                            modifier = Modifier.size(42.dp).clickable {
+                                                themeName = option.first
+                                                signedInUser?.uid?.let { getSharedPreferences("gaur_ai_$it", MODE_PRIVATE).edit().putString("theme", themeName).apply() }
+                                            },
+                                            color = option.second,
+                                            shape = CircleShape,
+                                            border = if (themeName == option.first) androidx.compose.foundation.BorderStroke(3.dp, Color.White) else null
+                                        ) {}
+                                        Text(option.first, color = Muted, fontSize = 9.sp)
+                                    }
+                                }
+                            }
+                            Divider(color = Color(0xFF353840))
                             Text("AI service", color = Color.White, fontWeight = FontWeight.SemiBold)
                             Text("Online AI powered by Cloudflare Workers AI. An internet connection is required. Chat messages are sent to the AI service to generate replies.", color = Muted)
                             Text("Models: Gemma 4 + GLM-4.7-Flash (Cloudflare-hosted open models; not ChatGPT itself)", color = Muted, fontSize = 12.sp)
                             Divider(color = Color(0xFF353840))
                             Text("Gaur credits", color = Color.White, fontWeight = FontWeight.SemiBold)
-                            Text(creditsBalance?.let { "$it / 10,000 credits remaining" } ?: "Loading your account credits…", color = Accent, fontSize = 14.sp)
+                            Text(creditsBalance?.let { "$it / 10,000 credits remaining" } ?: "Loading your account credits…", color = appAccent, fontSize = 14.sp)
                             Text("Each successful AI reply uses 1 credit. Credits are linked to your Gaur username, shared across agents, and do not expire or reset automatically.", color = Muted, fontSize = 12.sp)
                             listOf("assistant" to "Assistant", "study" to "Study", "think" to "Think", "code" to "Code", "writer" to "Writer", "translator" to "Translator", "research" to "Research").forEach { agent ->
                                 val used = agentUsage[agent.first] ?: 0
@@ -402,9 +544,9 @@ class MainActivity : ComponentActivity() {
                                 showSettings = false
                             }) { Text("Sign out", color = Color(0xFFFF8A8A)) }
                             Divider(color = Color(0xFF353840))
-                            TextButton(onClick = { backup.launch("gaur-ai-chat-backup.json"); showSettings = false }) { Text("Back up chat", color = Accent) }
+                            TextButton(onClick = { backup.launch("gaur-ai-chat-backup.json"); showSettings = false }) { Text("Back up chat", color = appAccent) }
                             TextButton(onClick = { restore.launch(arrayOf("application/json", "*/*")); showSettings = false }) { Text("Restore chat backup", color = Accent) }
-                            TextButton(onClick = { messages = emptyList(); signedInUser?.uid?.let { save(messages, it) }; status = "Chat cleared."; showSettings = false }) { Text("Delete all chat messages", color = Color(0xFFFF8A8A)) }
+                            TextButton(onClick = { messages = emptyList(); conversations = conversations.map { if (it.id == activeChatId) it.copy(messages = emptyList()) else it }; signedInUser?.uid?.let { save(messages, it); saveConversations(it, conversations) }; status = "Chat cleared."; showSettings = false }) { Text("Delete all chat messages", color = Color(0xFFFF8A8A)) }
                         }
                     },
                     confirmButton = { TextButton(onClick = { showSettings = false }) { Text("Done", color = Accent) } },
