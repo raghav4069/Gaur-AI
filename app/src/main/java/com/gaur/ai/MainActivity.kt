@@ -3,6 +3,7 @@ package com.gaur.ai
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -127,8 +128,20 @@ class MainActivity : ComponentActivity() {
 
             val pickModel = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
                 if (uri != null) {
-                    val displayPath = uri.lastPathSegment.orEmpty()
-                    if (!displayPath.endsWith(".litertlm", ignoreCase = true)) {
+                    // SAF content URIs often contain document IDs rather than filenames.
+                    // Read the real filename from the provider's standard OpenableColumns metadata.
+                    val displayName = contentResolver.query(
+                        uri,
+                        arrayOf(OpenableColumns.DISPLAY_NAME),
+                        null,
+                        null,
+                        null
+                    )?.use { cursor ->
+                        val nameColumn = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (cursor.moveToFirst() && nameColumn >= 0) cursor.getString(nameColumn) else null
+                    } ?: uri.lastPathSegment.orEmpty()
+
+                    if (!displayName.endsWith(".litertlm", ignoreCase = true)) {
                         status = "Please select a .litertlm model file from your Downloads."
                     } else {
                         val dest = File(filesDir, if (mode == "Lite") "lite.litertlm" else "advanced.litertlm")
