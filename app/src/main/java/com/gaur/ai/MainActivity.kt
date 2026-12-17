@@ -46,8 +46,6 @@ private val Accent = Color(0xFFB6C8FF)
 data class ChatMessage(val role: String, val text: String)
 
 class MainActivity : ComponentActivity() {
-    private var engine: LiteRtRuntime? = null
-    private var loadedMode: String? = null
     private val prefs by lazy { getSharedPreferences("gaur_ai", MODE_PRIVATE) }
 
     private fun save(messages: List<ChatMessage>) {
@@ -71,98 +69,15 @@ class MainActivity : ComponentActivity() {
         setContent {
             var messages by remember { mutableStateOf(load()) }
             var prompt by remember { mutableStateOf("") }
-            var mode by remember { mutableStateOf("Lite") }
-            var modelReady by remember { mutableStateOf(false) }
             var busy by remember { mutableStateOf(false) }
             var showSplash by remember { mutableStateOf(true) }
             var showSettings by remember { mutableStateOf(false) }
             var showMenu by remember { mutableStateOf(false) }
-            var downloadProgress by remember { mutableStateOf(-1) }
-            var autoLoadStarted by remember { mutableStateOf(false) }
-            var status by remember { mutableStateOf("Preparing your offline AI…") }
+            var status by remember { mutableStateOf("Online AI • Ready") }
 
             LaunchedEffect(Unit) {
-                delay(1900)
+                delay(1200)
                 showSplash = false
-                val modelFile = File(filesDir, "gaur-qwen3-0.6b.litertlm")
-                val loadWasInterrupted = prefs.getBoolean("model_load_in_progress", false)
-                val modelPreviouslyWorked = prefs.getBoolean("model_load_succeeded", false)
-
-                // A native model initialization can terminate the process without throwing
-                // a Kotlin exception. If that happened, never repeat the same load on launch.
-                if (loadWasInterrupted || (modelFile.exists() && !modelPreviouslyWorked)) {
-                    prefs.edit().putBoolean("model_load_in_progress", false).apply()
-                    modelReady = false
-                    busy = false
-                    status = "The model could not start safely. Gaur AI has opened without loading it. Use Settings to retry only if you want to test it again."
-                } else if (!autoLoadStarted) {
-                    autoLoadStarted = true
-                    busy = true
-                    prefs.edit().putBoolean("model_load_in_progress", true).apply()
-                    status = if (modelFile.exists()) "Loading your downloaded offline AI model…" else "Downloading Gaur AI model… This is a one-time download (about 328 MB). Wi-Fi recommended."
-                    if (engine == null) engine = LiteRtRuntime()
-                    engine!!.downloadAndLoadModel(
-                        "https://huggingface.co/litert-community/Qwen3-0.6B/resolve/main/Qwen3-0.6B_dynamic_wi4b32_afp32.litertlm",
-                        modelFile,
-                        cacheDir.absolutePath,
-                        messages,
-                        { percent -> runOnUiThread { downloadProgress = percent; status = "Downloading offline AI model… $percent%" } }
-                    ) { error ->
-                        runOnUiThread {
-                            prefs.edit().putBoolean("model_load_in_progress", false).apply()
-                            busy = false
-                            downloadProgress = -1
-                            if (error == null) {
-                                prefs.edit().putBoolean("model_load_succeeded", true).apply()
-                                loadedMode = mode
-                                modelReady = true
-                                status = "Offline AI ready."
-                            } else {
-                                modelReady = false
-                                status = "Automatic setup failed: $error Open Settings to retry or choose a model."
-                            }
-                        }
-                    }
-                }
-            }
-
-            val pickModel = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-                if (uri != null) {
-                    // SAF content URIs often contain document IDs rather than filenames.
-                    // Read the real filename from the provider's standard OpenableColumns metadata.
-                    val displayName = contentResolver.query(
-                        uri,
-                        arrayOf(OpenableColumns.DISPLAY_NAME),
-                        null,
-                        null,
-                        null
-                    )?.use { cursor ->
-                        val nameColumn = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                        if (cursor.moveToFirst() && nameColumn >= 0) cursor.getString(nameColumn) else null
-                    } ?: uri.lastPathSegment.orEmpty()
-
-                    if (!displayName.endsWith(".litertlm", ignoreCase = true)) {
-                        status = "Please select a .litertlm model file from your Downloads."
-                    } else {
-                        val dest = File(filesDir, if (mode == "Lite") "lite.litertlm" else "advanced.litertlm")
-                        status = "Importing and loading $mode model…"
-                        busy = true
-                        if (engine == null) engine = LiteRtRuntime()
-                        engine!!.loadModel(uri, contentResolver, dest, cacheDir.absolutePath, messages) { error ->
-                            runOnUiThread {
-                                busy = false
-                                if (error == null) {
-                                    loadedMode = mode
-                                    modelReady = true
-                                    status = "$mode model ready • Running offline on this device"
-                                } else {
-                                    modelReady = false
-                                    status = "Model load failed: $error"
-                                }
-                            }
-                        }
-                    }
-                }
             }
 
             val backup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
@@ -200,49 +115,15 @@ class MainActivity : ComponentActivity() {
                     ) {
                         // ChatGPT-inspired, original Gaur AI conversation header.
                         Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                            Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box {
-                                IconButton(onClick = { showMenu = true }) {
-                                    Icon(Icons.Default.Menu, "Open menu", tint = Color.White)
-                                }
-                                DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }, modifier = Modifier.background(Panel)) {
-                                    DropdownMenuItem(text = { Text("New chat", color = Color.White) }, onClick = { messages = emptyList(); save(messages); status = "New conversation"; showMenu = false }, leadingIcon = { Icon(Icons.Default.Add, null, tint = Accent) })
-                                    DropdownMenuItem(text = { Text("Settings", color = Color.White) }, onClick = { showSettings = true; showMenu = false }, leadingIcon = { Icon(Icons.Default.Settings, null, tint = Accent) })
-                                    DropdownMenuItem(text = { Text("Back up chat", color = Color.White) }, onClick = { backup.launch("gaur-ai-chat-backup.json"); showMenu = false })
-                                    DropdownMenuItem(text = { Text("Restore backup", color = Color.White) }, onClick = { restore.launch(arrayOf("application/json", "*/*")); showMenu = false })
-                                }
+                            Surface(color = Color(0xFF263B32), shape = RoundedCornerShape(50)) {
+                                Text("●  Online", Modifier.padding(horizontal = 11.dp, vertical = 6.dp), color = Color(0xFF9DE2B8), fontSize = 11.sp)
                             }
-                            Text("Gaur AI", Modifier.weight(1f), color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
-                            IconButton(onClick = { messages = emptyList(); save(messages); status = "This conversation was cleared." }) {
-                                Icon(Icons.Default.DeleteOutline, "Clear conversation", tint = Muted)
-                            }
-                            IconButton(onClick = { showSettings = true }) {
-                                Icon(Icons.Default.Settings, "Settings", tint = Muted)
-                            }
+                            Spacer(Modifier.width(10.dp))
+                            Text(status, color = Muted, fontSize = 11.sp)
                         }
-                        HorizontalDivider(color = Color(0xFF303238))
-
-                        Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            ModePill("Lite", mode == "Lite") {
-                                mode = "Lite"
-                                modelReady = loadedMode == "Lite" && File(filesDir, "lite.litertlm").exists()
-                                status = if (modelReady) "Lite model ready • On-device" else "Tap Load model to choose a Lite .litertlm file."
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            ModePill("Advanced", mode == "Advanced") {
-                                mode = "Advanced"
-                                modelReady = loadedMode == "Advanced" && File(filesDir, "advanced.litertlm").exists()
-                                status = if (modelReady) "Advanced model ready • On-device" else "Tap Load model to choose an Advanced .litertlm file."
-                            }
-                            Spacer(Modifier.weight(1f))
-                            Text(if (modelReady) "Ready" else "Setting up…", color = if (modelReady) Accent else Muted, fontSize = 11.sp)
-                        }
-                        Text(status, Modifier.padding(horizontal = 18.dp, vertical = 2.dp), color = Muted, fontSize = 11.sp)
 
                         LazyColumn(
                             Modifier.weight(1f).fillMaxWidth(),
@@ -259,7 +140,7 @@ class MainActivity : ComponentActivity() {
                                         Spacer(Modifier.height(22.dp))
                                         Text("What can I help with?", color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.SemiBold)
                                         Spacer(Modifier.height(8.dp))
-                                        Text("Your private AI assistant, right on your device.", color = Muted, fontSize = 13.sp)
+                                        Text("Your AI assistant, connected to the internet.", color = Muted, fontSize = 13.sp)
                                         Spacer(Modifier.height(28.dp))
                                         SuggestionCard("Study & learn", "Explain a difficult topic in simple words") { prompt = "Explain a difficult topic in simple words." }
                                         Spacer(Modifier.height(9.dp))
@@ -317,23 +198,49 @@ class MainActivity : ComponentActivity() {
                                     onClick = {
                                         val q = prompt.trim()
                                         prompt = ""
-                                        messages = messages + ChatMessage("user", q)
-                                        save(messages)
+                                        val history = messages + ChatMessage("user", q)
+                                        messages = history
+                                        save(history)
                                         busy = true
-                                        if (engine == null || !modelReady) {
-                                            val answer = "Please load a compatible .litertlm model for $mode mode first. Gaur AI does not use an online API."
-                                            messages = messages + ChatMessage("assistant", answer)
-                                            save(messages)
-                                            busy = false
-                                        } else {
-                                            engine!!.send(q) { answer ->
+                                        status = "Connecting to Gaur AI…"
+                                        Thread {
+                                            try {
+                                                val payload = JSONArray()
+                                                history.takeLast(20).forEach { item ->
+                                                    payload.put(JSONObject()
+                                                        .put("role", if (item.role == "assistant") "assistant" else "user")
+                                                        .put("content", item.text))
+                                                }
+                                                val requestBody = JSONObject().put("messages", payload).toString()
+                                                val connection = (java.net.URL("https://gaur-ai-api.rgaur8321.workers.dev/chat").openConnection() as java.net.HttpURLConnection)
+                                                connection.requestMethod = "POST"
+                                                connection.connectTimeout = 30000
+                                                connection.readTimeout = 120000
+                                                connection.doOutput = true
+                                                connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                                                connection.outputStream.use { it.write(requestBody.toByteArray(Charsets.UTF_8)) }
+                                                val code = connection.responseCode
+                                                val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+                                                val raw = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                                                connection.disconnect()
+                                                val response = JSONObject(raw)
+                                                val answer = if (code in 200..299) response.optString("reply", "I couldn't generate a reply. Please try again.")
+                                                    else response.optString("error", "Gaur AI is temporarily unavailable. Please try again.")
                                                 runOnUiThread {
                                                     messages = messages + ChatMessage("assistant", answer)
                                                     save(messages)
                                                     busy = false
+                                                    status = "Online AI • Ready"
+                                                }
+                                            } catch (error: Exception) {
+                                                runOnUiThread {
+                                                    messages = messages + ChatMessage("assistant", "I couldn't connect to Gaur AI. Check your internet connection and try again.")
+                                                    save(messages)
+                                                    busy = false
+                                                    status = "Connection problem"
                                                 }
                                             }
-                                        }
+                                        }.start()
                                     },
                                     modifier = Modifier.size(42.dp).background(if (prompt.isNotBlank() && !busy) Accent else Color(0xFF44474E), CircleShape)
                                 ) {
@@ -341,7 +248,7 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                             Text(
-                                "Gaur AI can make mistakes. Offline answers depend on the model you load.",
+                                "Gaur AI can make mistakes. Check important information.",
                                 Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 3.dp),
                                 color = Color(0xFF777A83), fontSize = 10.sp
                             )
@@ -360,57 +267,22 @@ class MainActivity : ComponentActivity() {
                     title = { Text("Gaur AI settings", color = Color.White) },
                     text = {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text("Offline model", color = Color.White, fontWeight = FontWeight.SemiBold)
-                            Text(
-                                if (modelReady) "Qwen3 0.6B is downloaded and ready on this device."
-                                else "Gaur AI downloads its model automatically on first launch. You can retry or import a compatible .litertlm file here.",
-                                color = Muted
-                            )
-                            if (downloadProgress >= 0) {
-                                LinearProgressIndicator(progress = { downloadProgress / 100f }, modifier = Modifier.fillMaxWidth())
-                                Text("$downloadProgress% downloaded", color = Muted, fontSize = 12.sp)
-                            }
-                            TextButton(onClick = { showSettings = false; pickModel.launch(arrayOf("*/*")) }) { Text("Load model from file", color = Accent) }
+                            Text("AI service", color = Color.White, fontWeight = FontWeight.SemiBold)
+                            Text("Online AI powered by Cloudflare Workers AI. An internet connection is required. Chat messages are sent to the AI service to generate replies.", color = Muted)
+                            Text("Model: Gemma 4 (hosted)", color = Muted, fontSize = 12.sp)
+                            Divider(color = Color(0xFF353840))
                             TextButton(onClick = { backup.launch("gaur-ai-chat-backup.json"); showSettings = false }) { Text("Back up chat", color = Accent) }
                             TextButton(onClick = { restore.launch(arrayOf("application/json", "*/*")); showSettings = false }) { Text("Restore chat backup", color = Accent) }
-                            TextButton(onClick = { messages = emptyList(); save(messages); status = "All messages deleted."; showSettings = false }) { Text("Delete all chat messages", color = Color(0xFFFF8A8A)) }
-                            TextButton(onClick = {
-                                showSettings = false
-                                busy = true
-                                modelReady = false
-                                status = "Retrying model download…"
-                                if (engine == null) engine = LiteRtRuntime()
-                                engine!!.downloadAndLoadModel(
-                                    "https://huggingface.co/litert-community/Qwen3-0.6B/resolve/main/Qwen3-0.6B_dynamic_wi4b32_afp32.litertlm",
-                                    File(filesDir, "gaur-qwen3-0.6b.litertlm"),
-                                    cacheDir.absolutePath,
-                                    messages,
-                                    { percent -> runOnUiThread { downloadProgress = percent; status = "Downloading offline AI model… $percent%" } }
-                                ) { error ->
-                                    runOnUiThread {
-                                        busy = false
-                                        downloadProgress = -1
-                                        modelReady = error == null
-                                        loadedMode = if (error == null) mode else null
-                                        status = if (error == null) "Offline AI ready." else "Download failed: $error"
-                                    }
-                                }
-                            }) { Text("Download / retry automatic model", color = Accent) }
+                            TextButton(onClick = { messages = emptyList(); save(messages); status = "Chat cleared."; showSettings = false }) { Text("Delete all chat messages", color = Color(0xFFFF8A8A)) }
                         }
                     },
                     confirmButton = { TextButton(onClick = { showSettings = false }) { Text("Done", color = Accent) } },
-                    dismissButton = {
-                        TextButton(onClick = { showSettings = false }) { Text("Close", color = Muted) }
-                    }
+                    dismissButton = { TextButton(onClick = { showSettings = false }) { Text("Close", color = Muted) } }
                 )
             }
         }
     }
 
-    override fun onDestroy() {
-        engine?.close()
-        super.onDestroy()
-    }
 }
 
 @Composable
