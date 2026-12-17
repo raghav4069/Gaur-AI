@@ -88,34 +88,38 @@ class LiteRtRuntime {
             try {
                 releaseCurrent()
                 destination.parentFile?.mkdirs()
-                val partial = File(destination.parentFile, destination.name + ".download")
-                val connection = java.net.URL(modelUrl).openConnection().apply {
-                    connectTimeout = 30000
-                    readTimeout = 60000
-                    setRequestProperty("User-Agent", "GaurAI-Android")
-                }
-                val total = connection.contentLengthLong
-                connection.getInputStream().use { input ->
-                    partial.outputStream().buffered().use { output ->
-                        val buffer = ByteArray(1024 * 1024)
-                        var copied = 0L
-                        while (true) {
-                            val count = input.read(buffer)
-                            if (count < 0) break
-                            output.write(buffer, 0, count)
-                            copied += count
-                            if (total > 0L) onProgress(((copied * 100L) / total).toInt().coerceIn(0, 100))
+                if (!destination.exists() || destination.length() < 250L * 1024L * 1024L) {
+                    val partial = File(destination.parentFile, destination.name + ".download")
+                    val connection = java.net.URL(modelUrl).openConnection().apply {
+                        connectTimeout = 30000
+                        readTimeout = 60000
+                        setRequestProperty("User-Agent", "GaurAI-Android")
+                    }
+                    val total = connection.contentLengthLong
+                    connection.getInputStream().use { input ->
+                        partial.outputStream().buffered().use { output ->
+                            val buffer = ByteArray(1024 * 1024)
+                            var copied = 0L
+                            while (true) {
+                                val count = input.read(buffer)
+                                if (count < 0) break
+                                output.write(buffer, 0, count)
+                                copied += count
+                                if (total > 0L) onProgress(((copied * 100L) / total).toInt().coerceIn(0, 100))
+                            }
                         }
                     }
-                }
-                if (!partial.exists() || partial.length() < 250L * 1024L * 1024L) {
-                    partial.delete()
-                    throw IllegalStateException("Model download was incomplete. Check your internet and try again.")
-                }
-                if (destination.exists()) destination.delete()
-                if (!partial.renameTo(destination)) {
-                    partial.copyTo(destination, overwrite = true)
-                    partial.delete()
+                    if (!partial.exists() || partial.length() < 250L * 1024L * 1024L) {
+                        partial.delete()
+                        throw IllegalStateException("Model download was incomplete. Check your internet and try again.")
+                    }
+                    if (destination.exists()) destination.delete()
+                    if (!partial.renameTo(destination)) {
+                        partial.copyTo(destination, overwrite = true)
+                        partial.delete()
+                    }
+                } else {
+                    onProgress(100)
                 }
                 val candidate = Engine(
                     EngineConfig(
