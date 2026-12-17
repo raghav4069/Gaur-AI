@@ -294,11 +294,29 @@ class MainActivity : ComponentActivity() {
                 if (uri != null) runCatching {
                     val raw = contentResolver.openInputStream(uri)!!.bufferedReader().readText()
                     val a = JSONArray(raw)
-                    messages = (0 until a.length()).map {
-                        val o = a.getJSONObject(it)
-                        ChatMessage(o.getString("role"), o.getString("text"))
+                    val restored = if (a.length() > 0 && a.getJSONObject(0).has("messages")) {
+                        (0 until a.length()).map { i ->
+                            val item = a.getJSONObject(i)
+                            val arr = item.optJSONArray("messages") ?: JSONArray()
+                            val msgs = (0 until arr.length()).map { j ->
+                                val msg = arr.getJSONObject(j)
+                                ChatMessage(msg.optString("role", "user"), msg.optString("text", ""))
+                            }
+                            ChatConversation(item.optString("id", java.util.UUID.randomUUID().toString()), item.optString("title", "Restored chat"), msgs)
+                        }
+                    } else {
+                        val legacy = (0 until a.length()).map { i ->
+                            val item = a.getJSONObject(i)
+                            ChatMessage(item.optString("role", "user"), item.optString("text", ""))
+                        }
+                        listOf(ChatConversation(java.util.UUID.randomUUID().toString(), legacy.firstOrNull { it.role == "user" }?.text?.take(36) ?: "Restored chat", legacy))
                     }
-                    signedInUser?.uid?.let { save(messages, it) }
+                    conversations = restored
+                    val first = restored.firstOrNull()
+                    activeChatId = first?.id ?: ""
+                    messages = first?.messages ?: emptyList()
+                    signedInUser?.uid?.let { uid -> save(messages, uid); saveConversations(uid, restored) }
+                    status = "Chat backup restored."
                 }.onFailure { status = "Backup could not be opened: ${it.message}" }
             }
 
