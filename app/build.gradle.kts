@@ -5,14 +5,14 @@ plugins {
 }
 
 android {
-    namespace = "com.gaur.ai"
+    namespace = "Shadex.r21"
     compileSdk = 35
     defaultConfig {
-        applicationId = "com.gaur.ai"
+        applicationId = "Shadex.r21"
         minSdk = 29
         targetSdk = 35
-        versionCode = 3
-        versionName = "3.0"
+        versionCode = 4
+        versionName = "4.0"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
