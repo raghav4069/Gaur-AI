@@ -1,34 +1,35 @@
 # Gaur AI — LiteRT-LM model setup
 
-Gaur AI 2.0 uses Google's LiteRT-LM Android runtime. It loads one `.litertlm` model file from device storage and runs inference locally. No API key or online AI service is used for chat.
+Gaur AI 2.0 uses Google's LiteRT-LM Android runtime (0.18.0). It loads a `.litertlm` model file from device storage and runs inference locally. No API key or online AI service is used for chat.
 
-## Get a compatible model
+## Download the model
 
-Start with the small CPU/GPU model from the LiteRT Community collection:
+Use this compatible small model first:
 
-- Model collection: https://huggingface.co/litert-community
-- Look for the **Qwen3-0.6B** repository and its `.litertlm` file.
+**Qwen3-0.6B — LiteRT-LM model**
+- [Open the model page and download the `Qwen3-0.6B.litertlm` file](https://huggingface.co/litert-community/Qwen3-0.6B/blob/main/Qwen3-0.6B.litertlm)
+- [Direct model file download (~600 MB)](https://huggingface.co/litert-community/Qwen3-0.6B/resolve/main/Qwen3-0.6B.litertlm)
 
-The model is a separate download and is not included in the APK. Model files can be hundreds of MB or larger. Download the actual `.litertlm` file; do not select `.gguf`, `.task`, `.safetensors`, or `.bin` files.
+Wait for the download to finish. The model is a separate download and is not included in the APK. Choose the actual `.litertlm` file, not a `.gguf`, `.task`, `.safetensors`, or `.bin` file.
 
 ## Load it in Gaur AI
 
-1. Download the `.litertlm` model file to your phone.
+1. Download `Qwen3-0.6B.litertlm` to your phone.
 2. Open Gaur AI.
 3. Select **Lite**.
 4. Tap **Load model** and choose the downloaded `.litertlm` file.
-5. Wait while Gaur AI copies and initializes the model. Keep the app open.
-6. When the status says the model is ready, send a message.
+5. Keep Gaur AI open while it imports and initializes the model.
+6. When the status says **Lite model ready**, send a message.
 
-The app stores the selected model in its private app storage. LiteRT-LM initialization and chat inference run on a background thread.
+The app copies the model into its private storage and initializes it in the background. Chat inference uses the CPU backend for broad Android compatibility.
 
 ## Lite and Advanced modes
 
-Lite and Advanced are separate model slots. Load one model file for each slot if you want to use both. The app currently uses the CPU backend for broad Android compatibility; GPU acceleration is not enabled by default.
+Lite and Advanced are separate model slots. Load a model into each slot if you want to use both. The current build uses CPU inference; GPU acceleration is not enabled by default.
 
 ## Device compatibility
 
-The project keeps Android 10 (API 29) as its minimum. This does not guarantee that every phone can run every model. Model loading and response speed depend on available RAM, processor, and free storage. Older phones such as the Galaxy J8 may be unable to load even a small model or may respond very slowly. If loading fails, try a smaller compatible model on a more capable device.
+The project keeps Android 10 (API 29) as its minimum. This does not guarantee that every phone can run every model. The Qwen3-0.6B file is about 600 MB, and inference needs additional RAM for the model and its context. Older phones such as the Galaxy J8 may run out of memory, fail to initialize, or respond very slowly. The APK build succeeding does not prove that the model will run on a particular phone.
 
 ## Privacy and storage
 
