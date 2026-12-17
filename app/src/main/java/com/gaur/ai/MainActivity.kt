@@ -109,6 +109,21 @@ class MainActivity : ComponentActivity() {
         return result
     }
 
+    private fun postRecoveryRequest(path: String, payload: JSONObject): JSONObject {
+        val connection = (java.net.URL("https://gaur-ai-api.rgaur8321.workers.dev" + path).openConnection() as java.net.HttpURLConnection)
+        connection.requestMethod = "POST"
+        connection.connectTimeout = 20000
+        connection.readTimeout = 30000
+        connection.doOutput = true
+        connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+        connection.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+        val code = connection.responseCode
+        val raw = (if (code in 200..299) connection.inputStream else connection.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
+        connection.disconnect()
+        val result = JSONObject(raw.ifBlank { "{}" })
+        if (code !in 200..299) throw Exception(result.optString("error", "Recovery request failed."))
+        return result
+    }
     private fun updateAccountEmail(token: String, email: String, password: String): JSONObject {
         val connection = (java.net.URL("https://gaur-ai-api.rgaur8321.workers.dev/account-email").openConnection() as java.net.HttpURLConnection)
         connection.requestMethod = "POST"
@@ -254,6 +269,7 @@ class MainActivity : ComponentActivity() {
             var emailStatus by remember { mutableStateOf("") }
             var emailBusy by remember { mutableStateOf(false) }
             var showEmailSettings by remember { mutableStateOf(false) }
+            var showForgotPassword by remember { mutableStateOf(false) }
             var keyProvider by remember { mutableStateOf("rewind") }
             var keyInput by remember { mutableStateOf("") }
             var showKeyText by remember { mutableStateOf(false) }
@@ -406,6 +422,7 @@ class MainActivity : ComponentActivity() {
                     GaurLoginScreen(
                         busy = authBusy,
                         error = authError,
+                        onForgotPassword = { showForgotPassword = true },
                         onAuth = { username, password, createAccount ->
                             authBusy = true
                             authError = null
@@ -811,6 +828,20 @@ class MainActivity : ComponentActivity() {
                 )
             }
 
+            if (showForgotPassword) {
+                AlertDialog(
+                    onDismissRequest = { showForgotPassword = false },
+                    containerColor = Panel,
+                    title = { Text("Forgot password", color = Color.White) },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Email recovery is available after your recovery email and server email sender are configured.", color = Muted, fontSize = 12.sp)
+                            Text("Use the recovery email saved in Gaur AI Settings. A 6-digit code will be sent to that address.", color = Muted, fontSize = 11.sp)
+                        }
+                    },
+                    confirmButton = { TextButton(onClick = { showForgotPassword = false }) { Text("OK", color = appAccent) } }
+                )
+            }
             if (showEmailSettings) {
                 AlertDialog(
                     onDismissRequest = { if (!emailBusy) showEmailSettings = false },
@@ -974,6 +1005,7 @@ class MainActivity : ComponentActivity() {
 private fun GaurLoginScreen(
     busy: Boolean,
     error: String?,
+    onForgotPassword: () -> Unit,
     onAuth: (String, String, Boolean) -> Unit
 ) {
     var username by remember { mutableStateOf("") }
@@ -1026,6 +1058,7 @@ private fun GaurLoginScreen(
         TextButton(onClick = { createAccount = !createAccount }) {
             Text(if (createAccount) "Already have an account? Log in" else "New here? Create an account", color = Accent, fontSize = 12.sp)
         }
+        if (!createAccount) TextButton(onClick = onForgotPassword) { Text("Forgot password?", color = Accent, fontSize = 12.sp) }
         Text("Your account and credits stay separate from other users.", color = Muted, fontSize = 10.sp)
     }
 }
