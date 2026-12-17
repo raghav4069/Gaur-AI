@@ -270,6 +270,11 @@ class MainActivity : ComponentActivity() {
             var emailBusy by remember { mutableStateOf(false) }
             var showEmailSettings by remember { mutableStateOf(false) }
             var showForgotPassword by remember { mutableStateOf(false) }
+            var forgotEmail by remember { mutableStateOf("") }
+            var forgotCode by remember { mutableStateOf("") }
+            var forgotNewPassword by remember { mutableStateOf("") }
+            var forgotStatus by remember { mutableStateOf("") }
+            var forgotBusy by remember { mutableStateOf(false) }
             var keyProvider by remember { mutableStateOf("rewind") }
             var keyInput by remember { mutableStateOf("") }
             var showKeyText by remember { mutableStateOf(false) }
@@ -830,16 +835,37 @@ class MainActivity : ComponentActivity() {
 
             if (showForgotPassword) {
                 AlertDialog(
-                    onDismissRequest = { showForgotPassword = false },
+                    onDismissRequest = { if (!forgotBusy) showForgotPassword = false },
                     containerColor = Panel,
-                    title = { Text("Forgot password", color = Color.White) },
+                    title = { Text("Recover Gaur account", color = Color.White) },
                     text = {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("Email recovery is available after your recovery email and server email sender are configured.", color = Muted, fontSize = 12.sp)
-                            Text("Use the recovery email saved in Gaur AI Settings. A 6-digit code will be sent to that address.", color = Muted, fontSize = 11.sp)
+                            Text("Enter the recovery email saved in Settings. A 6-digit code will be sent if it matches an account.", color = Muted, fontSize = 12.sp)
+                            OutlinedTextField(value = forgotEmail, onValueChange = { forgotEmail = it.take(254) }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("Recovery email") })
+                            OutlinedTextField(value = forgotCode, onValueChange = { forgotCode = it.filter { ch -> ch.isDigit() }.take(6) }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("6-digit code") })
+                            OutlinedTextField(value = forgotNewPassword, onValueChange = { forgotNewPassword = it.take(128) }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("New password (8+ characters)") }, visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
+                            if (forgotStatus.isNotBlank()) Text(forgotStatus, color = appAccent, fontSize = 11.sp)
                         }
                     },
-                    confirmButton = { TextButton(onClick = { showForgotPassword = false }) { Text("OK", color = appAccent) } }
+                    confirmButton = {
+                        Column(horizontalAlignment = Alignment.End) {
+                            TextButton(enabled = !forgotBusy && forgotEmail.contains("@"), onClick = {
+                                forgotBusy = true; forgotStatus = "Sending code…"; val email = forgotEmail.trim()
+                                Thread {
+                                    try { postRecoveryRequest("/forgot-password", JSONObject().put("email", email)); runOnUiThread { forgotStatus = "If the email is registered, a code has been sent. Check your inbox."; forgotBusy = false } }
+                                    catch (e: Exception) { runOnUiThread { forgotStatus = e.message ?: "Could not send code."; forgotBusy = false } }
+                                }.start()
+                            }) { Text("Send code", color = appAccent) }
+                            TextButton(enabled = !forgotBusy && forgotEmail.contains("@") && forgotCode.length == 6 && forgotNewPassword.length >= 8, onClick = {
+                                forgotBusy = true; forgotStatus = "Resetting password…"; val email = forgotEmail.trim(); val code = forgotCode; val password = forgotNewPassword
+                                Thread {
+                                    try { postRecoveryRequest("/password-reset-email", JSONObject().put("email", email).put("code", code).put("newPassword", password)); runOnUiThread { forgotStatus = "Password reset successfully. You can sign in now."; forgotCode = ""; forgotNewPassword = ""; forgotBusy = false } }
+                                    catch (e: Exception) { runOnUiThread { forgotStatus = e.message ?: "Password reset failed."; forgotBusy = false } }
+                                }.start()
+                            }) { Text("Reset password", color = appAccent) }
+                        }
+                    },
+                    dismissButton = { TextButton(enabled = !forgotBusy, onClick = { showForgotPassword = false }) { Text("Close", color = Muted) } }
                 )
             }
             if (showEmailSettings) {
