@@ -56,6 +56,7 @@ async function passwordHash(password,salt) {
 async function setupAuth(env) {
  await env.DB.prepare("CREATE TABLE IF NOT EXISTS account_auth (uid TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, salt TEXT NOT NULL, password_hash TEXT NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
  await env.DB.prepare("CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, uid TEXT NOT NULL, expires_at INTEGER NOT NULL)").run();
+ await env.DB.prepare("CREATE TABLE IF NOT EXISTS chat_conversations (uid TEXT NOT NULL, chat_id TEXT NOT NULL, title TEXT NOT NULL, messages_json TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (uid, chat_id))").run();
 }
 async function issueSession(env,uid,username) {
  const token=hex(crypto.getRandomValues(new Uint8Array(32)));
@@ -138,6 +139,46 @@ export default {
         return json({ credits: user.credits, initialCredits: 10000, expires: false, usage });
       } catch (error) {
         return json({ error: error.message || "Account could not be loaded." }, 401);
+      }
+    }
+    if (url.pathname === "/chats" && request.method === "GET") {
+      try {
+        const { uid } = await requireUser(request,env);
+        await setupAuth(env);
+        const rows = await env.DB.prepare("SELECT chat_id, title, messages_json, updated_at FROM chat_conversations WHERE uid = ? ORDER BY updated_at DESC").bind(uid).all();
+        const conversations = (rows.results || []).map(row => ({
+          id: row.chat_id,
+          title: row.title,
+          messages: JSON.parse(row.messages_json || "[]")
+        }));
+        return json({ conversations });
+      } catch (error) {
+        return json({ error: error.message || "Could not load cloud chat history." }, 401);
+      }
+    }
+    if (url.pathname === "/chats/sync" && request.method === "POST") {
+      try {
+        const { uid } = await requireUser(request,env);
+        const body = await request.json();
+        if (!Array.isArray(body.conversations) || body.conversations.length > 100) return json({ error: "Chat history must contain at most 100 conversations." }, 400);
+        await setupAuth(env);
+        const now = Date.now();
+        const statements = [env.DB.prepare("DELETE FROM chat_conversations WHERE uid = ?").bind(uid)];
+        for (const item of body.conversations) {
+          const id = String(item?.id || "").slice(0, 80);
+          const title = String(item?.title || "New chat").slice(0, 100);
+          if (!id) continue;
+          const messages = Array.isArray(item?.messages) ? item.messages.slice(-200).map(m => ({
+            role: m?.role === "assistant" ? "assistant" : "user",
+            text: String(m?.text || "").slice(0, 8000)
+          })) : [];
+          statements.push(env.DB.prepare("INSERT INTO chat_conversations (uid, chat_id, title, messages_json, updated_at) VALUES (?, ?, ?, ?, ?)").bind(uid, id, title, JSON.stringify(messages), now));
+        }
+        await env.DB.batch(statements);
+        return json({ ok: true, saved: statements.length - 1 });
+      } catch (error) {
+        console.error("Cloud chat sync failed:", error);
+        return json({ error: "Could not sync chat history to your account." }, 503);
       }
     }
     if (request.method !== "POST" || url.pathname !== "/chat") return json({ error: "Not found" }, 404);
