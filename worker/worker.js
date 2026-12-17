@@ -16,6 +16,42 @@ const AGENTS = {
   research: { name: "Gaur Research Agent", model: "@cf/google/gemma-4-26b-a4b-it", prompt: "You are Gaur Research Agent. Synthesize information carefully, distinguish established facts from uncertainty, and never invent citations or claim to have browsed the live web. Suggest sources to verify important claims." }
 };
 function json(data, status = 200) { return new Response(JSON.stringify(data), { status, headers: CORS }); }
+
+const encoder = new TextEncoder();
+function b64url(bytes) { let s=""; for (const b of bytes) s+=String.fromCharCode(b); return btoa(s).replace(/\\+/g,"-").replace(/\\//g,"_").replace(/=+$/,""); }
+async function digest(value) { return b64url(await crypto.subtle.digest("SHA-256", encoder.encode(value))); }
+async function passwordHash(password,salt) {
+ const key=await crypto.subtle.importKey("raw",encoder.encode(password),"PBKDF2",false,["deriveBits"]);
+ const bits=await crypto.subtle.deriveBits({name:"PBKDF2",salt:encoder.encode(salt),iterations:120000,hash:"SHA-256"},key,256);
+ return b64url(new Uint8Array(bits));
+}
+async function setupAuth(env) {
+ await env.DB.prepare("CREATE TABLE IF NOT EXISTS account_auth (uid TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, salt TEXT NOT NULL, password_hash TEXT NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+ await env.DB.prepare("CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, uid TEXT NOT NULL, expires_at INTEGER NOT NULL)").run();
+}
+async function issueSession(env,uid,username) {
+ const token=b64url(crypto.getRandomValues(new Uint8Array(32)));
+ const expires=Math.floor(Date.now()/1000)+60*60*24*30;
+ await env.DB.prepare("INSERT INTO sessions (token_hash,uid,expires_at) VALUES (?,?,?)").bind(await digest(token),uid,expires).run();
+ return {token,uid,username,expiresAt:expires};
+}
+async function usernameAuth(request,env,mode) {
+ await setupAuth(env);
+ const body=await request.json(), username=String(body.username||"").trim().toLowerCase(), password=String(body.password||"");
+ if (!/^[a-z0-9_]{3,24}$/.test(username)) return json({error:"Username must be 3–24 characters: letters, numbers or underscore."},400);
+ if (password.length<8||password.length>128) return json({error:"Password must be at least 8 characters."},400);
+ if(mode==="register") {
+  if(await env.DB.prepare("SELECT uid FROM account_auth WHERE username=?").bind(username).first()) return json({error:"That username is already taken. Choose another."},409);
+  const uid=crypto.randomUUID(),salt=b64url(crypto.getRandomValues(new Uint8Array(16))),hash=await passwordHash(password,salt);
+  try { await env.DB.prepare("INSERT INTO account_auth (uid,username,salt,password_hash) VALUES (?,?,?,?)").bind(uid,username,salt,hash).run(); await ensureUser(env,uid); }
+  catch { return json({error:"Could not create the account. Try another username."},409); }
+  return json(await issueSession(env,uid,username),201);
+ }
+ const account=await env.DB.prepare("SELECT uid,username,salt,password_hash FROM account_auth WHERE username=?").bind(username).first();
+ if(!account||await passwordHash(password,account.salt)!==account.password_hash) return json({error:"Incorrect username or password."},401);
+ return json(await issueSession(env,account.uid,account.username));
+}
+
 function decodePart(part) {
   const b64 = part.replace(/-/g, "+").replace(/_/g, "/");
   const padded = b64 + "=".repeat((4 - b64.length % 4) % 4);
@@ -40,10 +76,13 @@ async function verifyFirebaseToken(token) {
   if (!valid) throw new Error("Sign-in token could not be verified.");
   return { uid: claims.sub };
 }
-async function requireUser(request) {
-  const auth = request.headers.get("Authorization") || "";
-  if (!auth.startsWith("Bearer ")) throw new Error("Please sign in to continue.");
-  return verifyFirebaseToken(auth.slice(7));
+async function requireUser(request,env) {
+ const auth=request.headers.get("Authorization")||"";
+ if(!auth.startsWith("Bearer ")) throw new Error("Please sign in to continue.");
+ await setupAuth(env);
+ const row=await env.DB.prepare("SELECT uid FROM sessions WHERE token_hash=? AND expires_at>?").bind(await digest(auth.slice(7)),Math.floor(Date.now()/1000)).first();
+ if(!row) throw new Error("Your session expired. Please sign in again.");
+ return {uid:row.uid};
 }
 async function ensureUser(env, uid) {
   await env.DB.prepare("INSERT OR IGNORE INTO users (uid, credits) VALUES (?, 10000)").bind(uid).run();
@@ -53,10 +92,14 @@ export default {
   async fetch(request, env) {
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
     const url = new URL(request.url);
+    if(request.method==="POST"&&(url.pathname==="/register"||url.pathname==="/login")) {
+      try { return await usernameAuth(request,env,url.pathname==="/register"?"register":"login"); }
+      catch { return json({error:"Account service is temporarily unavailable. Please try again."},503); }
+    }
     if (request.method === "GET" && url.pathname === "/health") return json({ ok: true, app: "Gaur AI", agents: Object.keys(AGENTS) });
     if (request.method === "GET" && url.pathname === "/account") {
       try {
-        const { uid } = await requireUser(request);
+        const { uid } = await requireUser(request,env);
         const user = await ensureUser(env, uid);
         const usageRows = await env.DB.prepare("SELECT agent, COUNT(*) AS used FROM agent_usage WHERE uid = ? GROUP BY agent").bind(uid).all();
         const usage = {};
@@ -68,7 +111,7 @@ export default {
     }
     if (request.method !== "POST" || url.pathname !== "/chat") return json({ error: "Not found" }, 404);
     let uid;
-    try { ({ uid } = await requireUser(request)); }
+    try { ({ uid } = await requireUser(request,env)); }
     catch (error) { return json({ error: error.message || "Please sign in again." }, 401); }
     let body;
     try { body = await request.json(); } catch { return json({ error: "Invalid JSON request." }, 400); }
