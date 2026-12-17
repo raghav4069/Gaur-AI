@@ -18,19 +18,19 @@ const AGENTS = {
 function json(data, status = 200) { return new Response(JSON.stringify(data), { status, headers: CORS }); }
 
 const encoder = new TextEncoder();
-function b64url(bytes) { let s=""; for (const b of bytes) s+=String.fromCharCode(b); return btoa(s).replace(/\\+/g,"-").replace(/\\//g,"_").replace(/=+$/,""); }
-async function digest(value) { return b64url(await crypto.subtle.digest("SHA-256", encoder.encode(value))); }
+function hex(bytes) { return Array.from(bytes, b => b.toString(16).padStart(2,"0")).join(""); }
+async function digest(value) { return hex(new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(value)))); }
 async function passwordHash(password,salt) {
  const key=await crypto.subtle.importKey("raw",encoder.encode(password),"PBKDF2",false,["deriveBits"]);
  const bits=await crypto.subtle.deriveBits({name:"PBKDF2",salt:encoder.encode(salt),iterations:120000,hash:"SHA-256"},key,256);
- return b64url(new Uint8Array(bits));
+ return hex(new Uint8Array(bits));
 }
 async function setupAuth(env) {
  await env.DB.prepare("CREATE TABLE IF NOT EXISTS account_auth (uid TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, salt TEXT NOT NULL, password_hash TEXT NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
  await env.DB.prepare("CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, uid TEXT NOT NULL, expires_at INTEGER NOT NULL)").run();
 }
 async function issueSession(env,uid,username) {
- const token=b64url(crypto.getRandomValues(new Uint8Array(32)));
+ const token=hex(crypto.getRandomValues(new Uint8Array(32)));
  const expires=Math.floor(Date.now()/1000)+60*60*24*30;
  await env.DB.prepare("INSERT INTO sessions (token_hash,uid,expires_at) VALUES (?,?,?)").bind(await digest(token),uid,expires).run();
  return {token,uid,username,expiresAt:expires};
@@ -42,7 +42,7 @@ async function usernameAuth(request,env,mode) {
  if (password.length<8||password.length>128) return json({error:"Password must be at least 8 characters."},400);
  if(mode==="register") {
   if(await env.DB.prepare("SELECT uid FROM account_auth WHERE username=?").bind(username).first()) return json({error:"That username is already taken. Choose another."},409);
-  const uid=crypto.randomUUID(),salt=b64url(crypto.getRandomValues(new Uint8Array(16))),hash=await passwordHash(password,salt);
+  const uid=crypto.randomUUID(),salt=hex(crypto.getRandomValues(new Uint8Array(16))),hash=await passwordHash(password,salt);
   try { await env.DB.prepare("INSERT INTO account_auth (uid,username,salt,password_hash) VALUES (?,?,?,?)").bind(uid,username,salt,hash).run(); await ensureUser(env,uid); }
   catch { return json({error:"Could not create the account. Try another username."},409); }
   return json(await issueSession(env,uid,username),201);
