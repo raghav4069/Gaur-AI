@@ -82,11 +82,14 @@ async function setupAuth(env) {
  await env.DB.prepare("CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, uid TEXT NOT NULL, expires_at INTEGER NOT NULL)").run();
  await env.DB.prepare("CREATE TABLE IF NOT EXISTS chat_conversations (uid TEXT NOT NULL, chat_id TEXT NOT NULL, title TEXT NOT NULL, messages_json TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (uid, chat_id))").run();
  await env.DB.prepare("CREATE TABLE IF NOT EXISTS provider_api_keys (uid TEXT NOT NULL, provider TEXT NOT NULL, iv TEXT NOT NULL, ciphertext TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (uid, provider))").run();
+ await env.DB.prepare("CREATE TABLE IF NOT EXISTS session_auth_time (token_hash TEXT PRIMARY KEY, uid TEXT NOT NULL, verified_at INTEGER NOT NULL)").run();
 }
 async function issueSession(env,uid,username) {
  const token=hex(crypto.getRandomValues(new Uint8Array(32)));
  const expires=Math.floor(Date.now()/1000)+60*60*24*30;
- await env.DB.prepare("INSERT INTO sessions (token_hash,uid,expires_at) VALUES (?,?,?)").bind(await digest(token),uid,expires).run();
+ const tokenHash = await digest(token);
+ await env.DB.prepare("INSERT INTO sessions (token_hash,uid,expires_at) VALUES (?,?,?)").bind(tokenHash,uid,expires).run();
+ await env.DB.prepare("INSERT INTO session_auth_time (token_hash,uid,verified_at) VALUES (?,?,?)").bind(tokenHash,uid,Math.floor(Date.now()/1000)).run();
  return {token,uid,username,expiresAt:expires};
 }
 async function usernameAuth(request,env,mode) {
@@ -204,6 +207,28 @@ export default {
       } catch (error) {
         console.error("Cloud chat sync failed:", error);
         return json({ error: "Could not sync chat history to your account." }, 503);
+      }
+    }
+
+    if (request.method === "POST" && url.pathname === "/password-reset") {
+      try {
+        const auth = request.headers.get("Authorization") || "";
+        const { uid } = await requireUser(request, env);
+        const tokenHash = await digest(auth.slice(7));
+        const body = await request.json();
+        const newPassword = String(body.newPassword || "");
+        if (newPassword.length < 8 || newPassword.length > 128) return json({ error: "New password must be 8–128 characters." }, 400);
+        const recent = await env.DB.prepare("SELECT verified_at FROM session_auth_time WHERE token_hash = ? AND uid = ?").bind(tokenHash, uid).first();
+        const withinTenMinutes = !!recent && (Math.floor(Date.now()/1000) - recent.verified_at) <= 600;
+        if (!withinTenMinutes && !(await verifyAccountPassword(env, uid, String(body.currentPassword || "")))) {
+          return json({ error: "Your sign-in is older than 10 minutes. Enter your current password to continue." }, 401);
+        }
+        const salt = hex(crypto.getRandomValues(new Uint8Array(16)));
+        const hash = await passwordHash(newPassword, salt);
+        await env.DB.prepare("UPDATE account_auth SET salt = ?, password_hash = ? WHERE uid = ?").bind(salt, hash, uid).run();
+        return json({ ok: true, changed: true, recentSignIn: withinTenMinutes });
+      } catch (error) {
+        return json({ error: error.message || "Password could not be reset." }, 401);
       }
     }
 
