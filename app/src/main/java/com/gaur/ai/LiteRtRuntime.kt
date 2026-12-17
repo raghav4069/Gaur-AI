@@ -75,6 +75,74 @@ class LiteRtRuntime {
         }
     }
 
+
+    fun downloadAndLoadModel(
+        modelUrl: String,
+        destination: File,
+        cacheDir: String,
+        history: List<ChatMessage>,
+        onProgress: (Int) -> Unit,
+        onComplete: (String?) -> Unit
+    ) {
+        scope.launch {
+            try {
+                releaseCurrent()
+                destination.parentFile?.mkdirs()
+                val partial = File(destination.parentFile, destination.name + ".download")
+                val connection = java.net.URL(modelUrl).openConnection().apply {
+                    connectTimeout = 30000
+                    readTimeout = 60000
+                    setRequestProperty("User-Agent", "GaurAI-Android")
+                }
+                val total = connection.contentLengthLong
+                connection.getInputStream().use { input ->
+                    partial.outputStream().buffered().use { output ->
+                        val buffer = ByteArray(1024 * 1024)
+                        var copied = 0L
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            output.write(buffer, 0, count)
+                            copied += count
+                            if (total > 0L) onProgress(((copied * 100L) / total).toInt().coerceIn(0, 100))
+                        }
+                    }
+                }
+                if (!partial.exists() || partial.length() < 250L * 1024L * 1024L) {
+                    partial.delete()
+                    throw IllegalStateException("Model download was incomplete. Check your internet and try again.")
+                }
+                if (destination.exists()) destination.delete()
+                if (!partial.renameTo(destination)) {
+                    partial.copyTo(destination, overwrite = true)
+                    partial.delete()
+                }
+                val candidate = Engine(
+                    EngineConfig(
+                        modelPath = destination.absolutePath,
+                        backend = Backend.CPU(),
+                        cacheDir = cacheDir
+                    )
+                )
+                candidate.initialize()
+                engine = candidate
+                val previousMessages = history.map { item ->
+                    if (item.role == "user") Message.user(item.text) else Message.model(item.text)
+                }
+                conversation = candidate.createConversation(
+                    ConversationConfig(initialMessages = previousMessages)
+                )
+                onComplete(null)
+            } catch (error: Exception) {
+                runCatching { conversation?.close() }
+                conversation = null
+                runCatching { engine?.close() }
+                engine = null
+                onComplete(error.message ?: "The model could not be downloaded or loaded.")
+            }
+        }
+    }
+
     fun send(text: String, onComplete: (String) -> Unit) {
         scope.launch {
             val result = try {
