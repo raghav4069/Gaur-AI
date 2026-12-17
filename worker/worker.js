@@ -94,7 +94,10 @@ export default {
     const url = new URL(request.url);
     if(request.method==="POST"&&(url.pathname==="/register"||url.pathname==="/login")) {
       try { return await usernameAuth(request,env,url.pathname==="/register"?"register":"login"); }
-      catch { return json({error:"Account service is temporarily unavailable. Please try again."},503); }
+      catch (error) {
+        console.error("Gaur AI account endpoint failed:", error);
+        return json({error:"Account service is temporarily unavailable. Please try again.", diagnostic:String(error?.message || error).slice(0,180)},503);
+      }
     }
     if (request.method === "GET" && url.pathname === "/health") return json({ ok: true, app: "Gaur AI", agents: Object.keys(AGENTS) });
     if (request.method === "GET" && url.pathname === "/account") {
