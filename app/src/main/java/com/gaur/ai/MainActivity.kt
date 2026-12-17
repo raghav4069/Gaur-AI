@@ -51,16 +51,14 @@ private val Accent = Color(0xFFB6C8FF)
 data class ChatMessage(val role: String, val text: String)
 
 class MainActivity : ComponentActivity() {
-    private val prefs by lazy { getSharedPreferences("gaur_ai", MODE_PRIVATE) }
-
-    private fun save(messages: List<ChatMessage>) {
+    private fun save(messages: List<ChatMessage>, uid: String) {
         val a = JSONArray()
         messages.forEach { a.put(JSONObject().put("role", it.role).put("text", it.text)) }
-        prefs.edit().putString("messages", a.toString()).apply()
+        getSharedPreferences("gaur_ai_$uid", MODE_PRIVATE).edit().putString("messages", a.toString()).apply()
     }
 
-    private fun load(): List<ChatMessage> = runCatching {
-        val a = JSONArray(prefs.getString("messages", "[]"))
+    private fun load(uid: String): List<ChatMessage> = runCatching {
+        val a = JSONArray(getSharedPreferences("gaur_ai_$uid", MODE_PRIVATE).getString("messages", "[]"))
         (0 until a.length()).map {
             val o = a.getJSONObject(it)
             ChatMessage(o.getString("role"), o.getString("text"))
@@ -72,7 +70,11 @@ class MainActivity : ComponentActivity() {
         window.statusBarColor = android.graphics.Color.rgb(16, 17, 20)
         window.navigationBarColor = android.graphics.Color.rgb(16, 17, 20)
         setContent {
-            var messages by remember { mutableStateOf(load()) }
+            var messages by remember { mutableStateOf(emptyList<ChatMessage>()) }
+            var selectedAgent by remember { mutableStateOf("assistant") }
+            var agentMenuExpanded by remember { mutableStateOf(false) }
+            var creditsBalance by remember { mutableStateOf<Int?>(null) }
+            var agentUsage by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
             var prompt by remember { mutableStateOf("") }
             var busy by remember { mutableStateOf(false) }
             var showSplash by remember { mutableStateOf(true) }
@@ -83,6 +85,34 @@ class MainActivity : ComponentActivity() {
             var signedInUser by remember { mutableStateOf(firebaseAuth.currentUser) }
             var authBusy by remember { mutableStateOf(false) }
             var authError by remember { mutableStateOf<String?>(null) }
+            LaunchedEffect(signedInUser?.uid) {
+                val uid = signedInUser?.uid
+                messages = if (uid == null) emptyList() else load(uid)
+                creditsBalance = null
+            }
+            LaunchedEffect(showSettings, signedInUser?.uid) {
+                val uid = signedInUser?.uid
+                if (showSettings && uid != null) Thread {
+                    try {
+                        val token = com.google.android.gms.tasks.Tasks.await(firebaseAuth.currentUser!!.getIdToken(false), 30, java.util.concurrent.TimeUnit.SECONDS).token ?: throw Exception("Please sign in again.")
+                        val connection = (java.net.URL("https://gaur-ai-api.rgaur8321.workers.dev/account").openConnection() as java.net.HttpURLConnection)
+                        connection.requestMethod = "GET"
+                        connection.connectTimeout = 20000
+                        connection.readTimeout = 30000
+                        connection.setRequestProperty("Authorization", "Bearer $token")
+                        val code = connection.responseCode
+                        val raw = (if (code in 200..299) connection.inputStream else connection.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
+                        connection.disconnect()
+                        val data = JSONObject(raw)
+                        if (code in 200..299) {
+                            val usageJson = data.optJSONObject("usage") ?: JSONObject()
+                            val usageMap = mutableMapOf<String, Int>()
+                            usageJson.keys().forEach { key -> usageMap[key] = usageJson.optInt(key) }
+                            runOnUiThread { creditsBalance = data.optInt("credits"); agentUsage = usageMap }
+                        }
+                    } catch (_: Exception) { }
+                }.start()
+            }
             val googleClient = remember {
                 val options = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
                     .requestIdToken(getString(R.string.default_web_client_id))
@@ -128,7 +158,7 @@ class MainActivity : ComponentActivity() {
                         val o = a.getJSONObject(it)
                         ChatMessage(o.getString("role"), o.getString("text"))
                     }
-                    save(messages)
+                    signedInUser?.uid?.let { save(messages, it) }
                 }.onFailure { status = "Backup could not be opened: ${it.message}" }
             }
 
@@ -162,6 +192,17 @@ class MainActivity : ComponentActivity() {
                             }
                             Spacer(Modifier.width(10.dp))
                             Text(status, color = Muted, fontSize = 11.sp)
+                            Spacer(Modifier.weight(1f))
+                            Box {
+                                TextButton(onClick = { agentMenuExpanded = true }) {
+                                    Text("✦ " + (listOf("assistant" to "Assistant", "study" to "Study", "think" to "Think", "code" to "Code", "writer" to "Writer", "translator" to "Translate", "research" to "Research").firstOrNull { it.first == selectedAgent }?.second ?: "Assistant") + " ▾", color = Accent, fontSize = 11.sp)
+                                }
+                                DropdownMenu(expanded = agentMenuExpanded, onDismissRequest = { agentMenuExpanded = false }) {
+                                    listOf("assistant" to "Gaur Assistant", "study" to "Gaur Study Agent", "think" to "Gaur Think Agent", "code" to "Gaur Code Agent", "writer" to "Gaur Writer Agent", "translator" to "Gaur Translator Agent", "research" to "Gaur Research Agent").forEach { item ->
+                                        DropdownMenuItem(text = { Text(item.second) }, onClick = { selectedAgent = item.first; agentMenuExpanded = false })
+                                    }
+                                }
+                            }
                         }
 
                         LazyColumn(
@@ -239,7 +280,9 @@ class MainActivity : ComponentActivity() {
                                         prompt = ""
                                         val history = messages + ChatMessage("user", q)
                                         messages = history
-                                        save(history)
+                                        val activeUid = signedInUser?.uid ?: return@IconButton
+                                        val activeAgent = selectedAgent
+                                        save(history, activeUid)
                                         busy = true
                                         status = "Connecting to Gaur AI…"
                                         Thread {
@@ -250,13 +293,15 @@ class MainActivity : ComponentActivity() {
                                                         .put("role", if (item.role == "assistant") "assistant" else "user")
                                                         .put("content", item.text))
                                                 }
-                                                val requestBody = JSONObject().put("messages", payload).toString()
+                                                val idToken = com.google.android.gms.tasks.Tasks.await(firebaseAuth.currentUser!!.getIdToken(false), 30, java.util.concurrent.TimeUnit.SECONDS).token ?: throw Exception("Please sign in again.")
+                                                val requestBody = JSONObject().put("messages", payload).put("agent", activeAgent).toString()
                                                 val connection = (java.net.URL("https://gaur-ai-api.rgaur8321.workers.dev/chat").openConnection() as java.net.HttpURLConnection)
                                                 connection.requestMethod = "POST"
                                                 connection.connectTimeout = 30000
                                                 connection.readTimeout = 120000
                                                 connection.doOutput = true
                                                 connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                                                connection.setRequestProperty("Authorization", "Bearer $idToken")
                                                 connection.outputStream.use { it.write(requestBody.toByteArray(Charsets.UTF_8)) }
                                                 val code = connection.responseCode
                                                 val stream = if (code in 200..299) connection.inputStream else connection.errorStream
@@ -267,14 +312,15 @@ class MainActivity : ComponentActivity() {
                                                     else response.optString("error", "Gaur AI is temporarily unavailable. Please try again.")
                                                 runOnUiThread {
                                                     messages = messages + ChatMessage("assistant", answer)
-                                                    save(messages)
+                                                    if (response.has("credits")) creditsBalance = response.optInt("credits")
+                                                    save(messages, activeUid)
                                                     busy = false
                                                     status = "Online AI • Ready"
                                                 }
                                             } catch (error: Exception) {
                                                 runOnUiThread {
                                                     messages = messages + ChatMessage("assistant", "I couldn't connect to Gaur AI. Check your internet connection and try again.")
-                                                    save(messages)
+                                                    save(messages, activeUid)
                                                     busy = false
                                                     status = "Connection problem"
                                                 }
@@ -293,7 +339,7 @@ class MainActivity : ComponentActivity() {
                             )
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
                                 TextButton(onClick = { restore.launch(arrayOf("application/json", "*/*")) }) { Text("Restore backup", color = Muted, fontSize = 11.sp) }
-                                TextButton(onClick = { messages = emptyList(); save(messages); status = "All messages deleted." }) { Text("Delete chat", color = Muted, fontSize = 11.sp) }
+                                TextButton(onClick = { messages = emptyList(); signedInUser?.uid?.let { save(messages, it) }; status = "All messages deleted." }) { Text("Delete chat", color = Muted, fontSize = 11.sp) }
                             }
                         }
                     }
@@ -308,7 +354,19 @@ class MainActivity : ComponentActivity() {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text("AI service", color = Color.White, fontWeight = FontWeight.SemiBold)
                             Text("Online AI powered by Cloudflare Workers AI. An internet connection is required. Chat messages are sent to the AI service to generate replies.", color = Muted)
-                            Text("Model: Gemma 4 (hosted)", color = Muted, fontSize = 12.sp)
+                            Text("Models: Gemma 4 + GLM-4.7-Flash (Cloudflare-hosted open models; not ChatGPT itself)", color = Muted, fontSize = 12.sp)
+                            Divider(color = Color(0xFF353840))
+                            Text("Gaur credits", color = Color.White, fontWeight = FontWeight.SemiBold)
+                            Text(creditsBalance?.let { "$it / 10,000 credits remaining" } ?: "Loading your account credits…", color = Accent, fontSize = 14.sp)
+                            Text("Each successful AI reply uses 1 credit. Credits are linked to your Google account, shared across agents, and do not expire or reset automatically.", color = Muted, fontSize = 12.sp)
+                            listOf("assistant" to "Assistant", "study" to "Study", "think" to "Think", "code" to "Code", "writer" to "Writer", "translator" to "Translator", "research" to "Research").forEach { agent ->
+                                val used = agentUsage[agent.first] ?: 0
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text(agent.second, color = Muted, fontSize = 12.sp)
+                                    Text("$used used", color = Muted, fontSize = 12.sp)
+                                }
+                                LinearProgressIndicator(progress = { (used / 10000f).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth(), color = Accent, trackColor = Color(0xFF353840))
+                            }
                             Text("Signed in as: ${signedInUser?.email ?: "Google account"}", color = Muted, fontSize = 12.sp)
                             TextButton(onClick = {
                                 firebaseAuth.signOut()
@@ -319,7 +377,7 @@ class MainActivity : ComponentActivity() {
                             Divider(color = Color(0xFF353840))
                             TextButton(onClick = { backup.launch("gaur-ai-chat-backup.json"); showSettings = false }) { Text("Back up chat", color = Accent) }
                             TextButton(onClick = { restore.launch(arrayOf("application/json", "*/*")); showSettings = false }) { Text("Restore chat backup", color = Accent) }
-                            TextButton(onClick = { messages = emptyList(); save(messages); status = "Chat cleared."; showSettings = false }) { Text("Delete all chat messages", color = Color(0xFFFF8A8A)) }
+                            TextButton(onClick = { messages = emptyList(); signedInUser?.uid?.let { save(messages, it) }; status = "Chat cleared."; showSettings = false }) { Text("Delete all chat messages", color = Color(0xFFFF8A8A)) }
                         }
                     },
                     confirmButton = { TextButton(onClick = { showSettings = false }) { Text("Done", color = Accent) } },
