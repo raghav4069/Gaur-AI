@@ -1,29 +1,35 @@
-# Offline model setup
+# Gaur AI — LiteRT-LM model setup
 
-Gaur AI runs text generation locally. The APK does **not** include model weights; you must select a model file separately.
+Gaur AI 2.0 uses Google's LiteRT-LM Android runtime. It loads one `.litertlm` model file from device storage and runs inference locally. No API key or online AI service is used for chat.
 
-## What should I load?
+## Get a compatible model
 
-For this project’s current MediaPipe LLM Inference engine, select a **MediaPipe LLM Inference-compatible `.task` model bundle**. A reasonable first test is a **Gemma 3 1B quantized `.task` build** from the official Google AI Edge model documentation. Do not select a random GGUF, `.safetensors`, or ordinary `.bin` file: the current app loader expects a compatible `.task` bundle.
+Start with the small CPU/GPU model from the LiteRT Community collection:
 
-Official guidance:
-- Android LLM Inference guide: https://ai.google.dev/edge/mediapipe/solutions/genai/llm_inference/android
-- Model overview and downloads: https://ai.google.dev/edge/mediapipe/solutions/genai/llm_inference
+- Model collection: https://huggingface.co/litert-community
+- Look for the **Qwen3-0.6B** repository and its `.litertlm` file.
+
+The model is a separate download and is not included in the APK. Model files can be hundreds of MB or larger. Download the actual `.litertlm` file; do not select `.gguf`, `.task`, `.safetensors`, or `.bin` files.
 
 ## Load it in Gaur AI
 
-1. Download a compatible `.task` model file to your phone.
-2. Open Gaur AI and choose **Lite**.
-3. Tap **Load model** and select the downloaded `.task` file.
-4. Wait for the app to confirm that the model is ready.
-5. Start with short questions; larger prompts need more memory.
+1. Download the `.litertlm` model file to your phone.
+2. Open Gaur AI.
+3. Select **Lite**.
+4. Tap **Load model** and choose the downloaded `.litertlm` file.
+5. Wait while Gaur AI copies and initializes the model. Keep the app open.
+6. When the status says the model is ready, send a message.
 
-The Lite and Advanced buttons are separate model slots. You can load the same compatible file in either slot, or use a smaller model for Lite and a larger one for Advanced if your device can handle them.
+The app stores the selected model in its private app storage. LiteRT-LM initialization and chat inference run on a background thread.
 
-## Important device note
+## Lite and Advanced modes
 
-Google's current MediaPipe Android guide says its LLM Inference API is optimized for newer high-end phones (for example, Pixel 8 and Galaxy S23 or later), and the API is now in maintenance-only mode with LiteRT-LM recommended for new development. A Galaxy J8 is much older and may be unable to run even a small modern LLM reliably, or may run it very slowly / run out of memory. The app can still open and its chat interface can be tested without a model, but offline AI replies require a compatible model and sufficient device resources.
+Lite and Advanced are separate model slots. Load one model file for each slot if you want to use both. The app currently uses the CPU backend for broad Android compatibility; GPU acceleration is not enabled by default.
 
-## Chat backups
+## Device compatibility
 
-Chat history is stored locally on the phone. Use **Restore backup** or the backup action to export/import a JSON file. If Google Drive is available in Android's document picker, you can choose it as the file location. This is a manual backup, not automatic sync.
+The project keeps Android 10 (API 29) as its minimum. This does not guarantee that every phone can run every model. Model loading and response speed depend on available RAM, processor, and free storage. Older phones such as the Galaxy J8 may be unable to load even a small model or may respond very slowly. If loading fails, try a smaller compatible model on a more capable device.
+
+## Privacy and storage
+
+Chat history is stored locally on the device. The selected model is copied into the app's private storage. Clearing app data or uninstalling the app removes its private chat and model files. Use the in-app backup option to export chat history.
