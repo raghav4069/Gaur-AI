@@ -109,7 +109,44 @@ class MainActivity : ComponentActivity() {
             root.put(JSONObject().put("id", chat.id).put("title", chat.title).put("messages", msgs))
         }
         getSharedPreferences("gaur_ai_$uid", MODE_PRIVATE).edit().putString("conversations", root.toString()).apply()
+        val token = getSharedPreferences("gaur_auth", MODE_PRIVATE).getString("token", "").orEmpty()
+        if (token.isNotBlank()) Thread {
+            runCatching {
+                val connection = (java.net.URL("https://gaur-ai-api.rgaur8321.workers.dev/chats/sync").openConnection() as java.net.HttpURLConnection)
+                connection.requestMethod = "POST"
+                connection.connectTimeout = 15000
+                connection.readTimeout = 20000
+                connection.doOutput = true
+                connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                connection.setRequestProperty("Authorization", "Bearer $token")
+                connection.outputStream.use { it.write(JSONObject().put("conversations", root).toString().toByteArray(Charsets.UTF_8)) }
+                connection.responseCode
+                connection.disconnect()
+            }
+        }.start()
     }
+
+    private fun fetchCloudConversations(token: String): List<ChatConversation>? = runCatching {
+        val connection = (java.net.URL("https://gaur-ai-api.rgaur8321.workers.dev/chats").openConnection() as java.net.HttpURLConnection)
+        connection.requestMethod = "GET"
+        connection.connectTimeout = 15000
+        connection.readTimeout = 20000
+        connection.setRequestProperty("Authorization", "Bearer $token")
+        val code = connection.responseCode
+        val raw = (if (code in 200..299) connection.inputStream else connection.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
+        connection.disconnect()
+        if (code !in 200..299) throw Exception("Cloud chat history unavailable")
+        val arr = JSONObject(raw).optJSONArray("conversations") ?: JSONArray()
+        (0 until arr.length()).map { i ->
+            val item = arr.getJSONObject(i)
+            val msgs = item.optJSONArray("messages") ?: JSONArray()
+            val parsed = (0 until msgs.length()).map { j ->
+                val msg = msgs.getJSONObject(j)
+                ChatMessage(msg.optString("role", "user"), msg.optString("text", ""))
+            }
+            ChatConversation(item.optString("id"), item.optString("title", "New chat"), parsed)
+        }
+    }.getOrNull()
 
     private fun loadConversations(uid: String): List<ChatConversation> = runCatching {
         val prefs = getSharedPreferences("gaur_ai_$uid", MODE_PRIVATE)
@@ -175,14 +212,35 @@ class MainActivity : ComponentActivity() {
             var authError by remember { mutableStateOf<String?>(null) }
             LaunchedEffect(signedInUser?.uid) {
                 val uid = signedInUser?.uid
-                conversations = if (uid == null) emptyList() else loadConversations(uid)
-                if (conversations.isEmpty() && uid != null) {
-                    val legacy = load(uid)
-                    val first = ChatConversation(java.util.UUID.randomUUID().toString(), "New chat", legacy)
-                    conversations = listOf(first)
+                if (uid == null) {
+                    conversations = emptyList()
+                    activeChatId = ""
+                    messages = emptyList()
+                } else {
+                    val local = loadConversations(uid).ifEmpty {
+                        val legacy = load(uid)
+                        if (legacy.isEmpty()) emptyList() else listOf(ChatConversation(java.util.UUID.randomUUID().toString(), legacy.firstOrNull { it.role == "user" }?.text?.take(36) ?: "Previous chat", legacy))
+                    }
+                    conversations = local
+                    activeChatId = local.firstOrNull()?.id ?: ""
+                    messages = local.firstOrNull()?.messages ?: emptyList()
+                    val token = sessionToken
+                    Thread {
+                        val cloud = fetchCloudConversations(token)
+                        runOnUiThread {
+                            if (signedInUser?.uid == uid && cloud != null) {
+                                if (cloud.isNotEmpty()) {
+                                    conversations = cloud
+                                    activeChatId = cloud.firstOrNull()?.id ?: ""
+                                    messages = cloud.firstOrNull()?.messages ?: emptyList()
+                                    saveConversations(uid, cloud)
+                                } else if (local.isNotEmpty()) {
+                                    saveConversations(uid, local)
+                                }
+                            }
+                        }
+                    }.start()
                 }
-                activeChatId = conversations.firstOrNull()?.id ?: ""
-                messages = conversations.firstOrNull()?.messages ?: emptyList()
                 creditsBalance = null
             }
             LaunchedEffect(signedInUser?.uid) {
@@ -223,9 +281,13 @@ class MainActivity : ComponentActivity() {
 
             val backup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
                 if (uri != null) contentResolver.openOutputStream(uri)?.use { out ->
-                    val arr = JSONArray()
-                    messages.forEach { arr.put(JSONObject().put("role", it.role).put("text", it.text)) }
-                    out.write(arr.toString(2).toByteArray())
+                    val root = JSONArray()
+                    conversations.forEach { chat ->
+                        val msgs = JSONArray()
+                        chat.messages.forEach { msgs.put(JSONObject().put("role", it.role).put("text", it.text)) }
+                        root.put(JSONObject().put("id", chat.id).put("title", chat.title).put("messages", msgs))
+                    }
+                    out.write(root.toString(2).toByteArray())
                 }
             }
             val restore = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
