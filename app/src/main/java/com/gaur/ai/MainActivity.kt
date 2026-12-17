@@ -74,11 +74,40 @@ class MainActivity : ComponentActivity() {
             var modelReady by remember { mutableStateOf(false) }
             var busy by remember { mutableStateOf(false) }
             var showSplash by remember { mutableStateOf(true) }
-            var status by remember { mutableStateOf("Load a compatible model to begin chatting offline.") }
+            var showSettings by remember { mutableStateOf(false) }
+            var downloadProgress by remember { mutableStateOf(-1) }
+            var autoLoadStarted by remember { mutableStateOf(false) }
+            var status by remember { mutableStateOf("Preparing your offline AI…") }
 
             LaunchedEffect(Unit) {
                 delay(1900)
                 showSplash = false
+                if (!autoLoadStarted) {
+                    autoLoadStarted = true
+                    busy = true
+                    status = "Downloading Gaur AI model… This is a one-time download (about 328 MB). Wi-Fi recommended."
+                    if (engine == null) engine = LiteRtRuntime()
+                    engine!!.downloadAndLoadModel(
+                        "https://huggingface.co/litert-community/Qwen3-0.6B/resolve/main/Qwen3-0.6B_dynamic_wi4b32_afp32.litertlm",
+                        File(filesDir, "gaur-qwen3-0.6b.litertlm"),
+                        cacheDir.absolutePath,
+                        messages,
+                        { percent -> runOnUiThread { downloadProgress = percent; status = "Downloading offline AI model… $percent%" } }
+                    ) { error ->
+                        runOnUiThread {
+                            busy = false
+                            downloadProgress = -1
+                            if (error == null) {
+                                loadedMode = mode
+                                modelReady = true
+                                status = "Offline AI ready."
+                            } else {
+                                modelReady = false
+                                status = "Automatic setup failed: $error Open Settings to retry or choose a model."
+                            }
+                        }
+                    }
+                }
             }
 
             val pickModel = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
@@ -175,9 +204,7 @@ class MainActivity : ComponentActivity() {
                                 status = if (modelReady) "Advanced model ready • On-device" else "Tap Load model to choose an Advanced .litertlm file."
                             }
                             Spacer(Modifier.weight(1f))
-                            TextButton(onClick = { pickModel.launch(arrayOf("*/*")) }) {
-                                Text(if (modelReady) "Change model" else "Load model", color = Accent)
-                            }
+                            Text(if (modelReady) "Ready" else "Setting up…", color = if (modelReady) Accent else Muted, fontSize = 11.sp)
                         }
                         Text(status, Modifier.padding(horizontal = 18.dp, vertical = 2.dp), color = Muted, fontSize = 11.sp)
 
@@ -257,7 +284,7 @@ class MainActivity : ComponentActivity() {
                                         messages = messages + ChatMessage("user", q)
                                         save(messages)
                                         busy = true
-                                        if (engine == null || loadedMode != mode) {
+                                        if (engine == null || !modelReady) {
                                             val answer = "Please load a compatible .litertlm model for $mode mode first. Gaur AI does not use an online API."
                                             messages = messages + ChatMessage("assistant", answer)
                                             save(messages)
@@ -289,6 +316,61 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
+            }
+            if (showSettings) {
+                AlertDialog(
+                    onDismissRequest = { showSettings = false },
+                    containerColor = Panel,
+                    title = { Text("Gaur AI settings", color = Color.White) },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("Offline model", color = Color.White, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                if (modelReady) "Qwen3 0.6B is downloaded and ready on this device."
+                                else "Gaur AI downloads its model automatically on first launch. You can retry or import a compatible .litertlm file here.",
+                                color = Muted
+                            )
+                            if (downloadProgress >= 0) {
+                                LinearProgressIndicator(progress = { downloadProgress / 100f }, modifier = Modifier.fillMaxWidth())
+                                Text("$downloadProgress% downloaded", color = Muted, fontSize = 12.sp)
+                            }
+                            TextButton(onClick = {
+                                showSettings = false
+                                pickModel.launch(arrayOf("*/*"))
+                            }) { Text("Load model from file", color = Accent) }
+                            TextButton(onClick = {
+                                showSettings = false
+                                busy = true
+                                modelReady = false
+                                status = "Retrying model download…"
+                                if (engine == null) engine = LiteRtRuntime()
+                                engine!!.downloadAndLoadModel(
+                                    "https://huggingface.co/litert-community/Qwen3-0.6B/resolve/main/Qwen3-0.6B_dynamic_wi4b32_afp32.litertlm",
+                                    File(filesDir, "gaur-qwen3-0.6b.litertlm"),
+                                    cacheDir.absolutePath,
+                                    messages,
+                                    { percent -> runOnUiThread { downloadProgress = percent; status = "Downloading offline AI model… $percent%" } }
+                                ) { error ->
+                                    runOnUiThread {
+                                        busy = false
+                                        downloadProgress = -1
+                                        modelReady = error == null
+                                        loadedMode = if (error == null) mode else null
+                                        status = if (error == null) "Offline AI ready." else "Download failed: $error"
+                                    }
+                                }
+                            }) { Text("Download / retry automatic model", color = Accent) }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = { backup.launch("gaur-ai-chat-backup.json"); showSettings = false }) {
+                            Text("Back up chat", color = Accent)
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showSettings = false }) { Text("Close", color = Muted) }
+                    }
+                )
             }
         }
     }
