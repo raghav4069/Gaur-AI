@@ -1,11 +1,29 @@
 # Offline model setup
 
-Gaur AI uses MediaPipe LLM Inference and expects a compatible `.task` model file. The APK intentionally does not contain multi-gigabyte model weights.
+Gaur AI runs text generation locally. The APK does **not** include model weights; you must select a model file separately.
 
-1. Obtain a MediaPipe-compatible LLM `.task` model from an official/trusted model publisher and check its license.
-2. In Gaur AI, choose Lite or Advanced, tap **Load model**, and select the matching `.task` file.
-3. The app copies the model into its private app storage. Inference then runs locally without an API.
+## What should I load?
 
-Lite and Advanced are separate model slots. The same compatible model can be selected for either slot, but quality and speed depend on model size and device hardware. Android 10 is the minimum OS; the Galaxy J8 may struggle with large models. Start with a small model and close other apps. MediaPipe model support and hardware acceleration vary by device.
+For this project’s current MediaPipe LLM Inference engine, select a **MediaPipe LLM Inference-compatible `.task` model bundle**. A reasonable first test is a **Gemma 3 1B quantized `.task` build** from the official Google AI Edge model documentation. Do not select a random GGUF, `.safetensors`, or ordinary `.bin` file: the current app loader expects a compatible `.task` bundle.
 
-The app currently supports chat backup as a JSON file using Android's document picker; choose Google Drive in that picker for cloud storage if Drive is installed. Backup is user-initiated.
+Official guidance:
+- Android LLM Inference guide: https://ai.google.dev/edge/mediapipe/solutions/genai/llm_inference/android
+- Model overview and downloads: https://ai.google.dev/edge/mediapipe/solutions/genai/llm_inference
+
+## Load it in Gaur AI
+
+1. Download a compatible `.task` model file to your phone.
+2. Open Gaur AI and choose **Lite**.
+3. Tap **Load model** and select the downloaded `.task` file.
+4. Wait for the app to confirm that the model is ready.
+5. Start with short questions; larger prompts need more memory.
+
+The Lite and Advanced buttons are separate model slots. You can load the same compatible file in either slot, or use a smaller model for Lite and a larger one for Advanced if your device can handle them.
+
+## Important device note
+
+Google's current MediaPipe Android guide says its LLM Inference API is optimized for newer high-end phones (for example, Pixel 8 and Galaxy S23 or later), and the API is now in maintenance-only mode with LiteRT-LM recommended for new development. A Galaxy J8 is much older and may be unable to run even a small modern LLM reliably, or may run it very slowly / run out of memory. The app can still open and its chat interface can be tested without a model, but offline AI replies require a compatible model and sufficient device resources.
+
+## Chat backups
+
+Chat history is stored locally on the phone. Use **Restore backup** or the backup action to export/import a JSON file. If Google Drive is available in Android's document picker, you can choose it as the file location. This is a manual backup, not automatic sync.
