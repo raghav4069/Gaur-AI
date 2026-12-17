@@ -26,12 +26,12 @@ async function callExternalProvider(provider, apiKey, agent, messages, firstRepl
     data = await response.json().catch(() => ({})); reply = data?.choices?.[0]?.message?.content ?? "";
   } else if (provider === "gemini") {
     const contents = messages.map(m => ({ role: m.role === "assistant" ? "model" : "user", parts: [{ text: m.content }] }));
-    response = await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=" + encodeURIComponent(apiKey), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ systemInstruction: { parts: [{ text: systemPrompt }] }, contents, generationConfig: { maxOutputTokens: 1400, temperature: 0.6 } }) });
+    response = await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=" + encodeURIComponent(apiKey), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ systemInstruction: { parts: [{ text: systemPrompt }] }, contents, generationConfig: { maxOutputTokens: 1400, thinkingConfig: { thinkingLevel: "LOW" } } }) });
     data = await response.json().catch(() => ({})); reply = data?.candidates?.[0]?.content?.parts?.map(p => p.text || "").join("") ?? "";
   } else if (provider === "openai" || provider === "grok") {
     const endpoint = provider === "openai" ? "https://api.openai.com/v1/chat/completions" : "https://api.x.ai/v1/chat/completions";
     const model = provider === "openai" ? "gpt-6-luna" : "grok-4.7";
-    response = await fetch(endpoint, { method: "POST", headers: { "Authorization": "Bearer " + apiKey, "Content-Type": "application/json" }, body: JSON.stringify({ model, messages: allMessages, max_tokens: 1400, temperature: 0.6 }) });
+    response = await fetch(endpoint, { method: "POST", headers: { "Authorization": "Bearer " + apiKey, "Content-Type": "application/json" }, body: JSON.stringify({ model, messages: allMessages, max_completion_tokens: 1400 }) });
     data = await response.json().catch(() => ({})); reply = data?.choices?.[0]?.message?.content ?? "";
   } else if (provider === "claude") {
     response = await fetch("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "x-api-key": apiKey, "anthropic-version": "2023-06-01", "content-type": "application/json" }, body: JSON.stringify({ model: "claude-haiku-4-5-20251001", system: systemPrompt, messages: messages.map(m => ({ role: m.role, content: m.content })), max_tokens: 1400, temperature: 0.6 }) });
@@ -79,6 +79,8 @@ async function decryptProviderKey(env, row) {
 
 async function setupAuth(env) {
  await env.DB.prepare("CREATE TABLE IF NOT EXISTS account_auth (uid TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, salt TEXT NOT NULL, password_hash TEXT NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
+ try { await env.DB.prepare("ALTER TABLE account_auth ADD COLUMN email TEXT").run(); } catch {}
+ await env.DB.prepare("CREATE TABLE IF NOT EXISTS password_reset_codes (uid TEXT PRIMARY KEY, code_hash TEXT NOT NULL, expires_at INTEGER NOT NULL, created_at INTEGER NOT NULL)").run();
  await env.DB.prepare("CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, uid TEXT NOT NULL, expires_at INTEGER NOT NULL)").run();
  await env.DB.prepare("CREATE TABLE IF NOT EXISTS chat_conversations (uid TEXT NOT NULL, chat_id TEXT NOT NULL, title TEXT NOT NULL, messages_json TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (uid, chat_id))").run();
  await env.DB.prepare("CREATE TABLE IF NOT EXISTS provider_api_keys (uid TEXT NOT NULL, provider TEXT NOT NULL, iv TEXT NOT NULL, ciphertext TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (uid, provider))").run();
@@ -210,6 +212,27 @@ export default {
       }
     }
 
+    if (url.pathname === "/account-email" && (request.method === "GET" || request.method === "POST")) {
+      try {
+        const { uid } = await requireUser(request, env);
+        await setupAuth(env);
+        if (request.method === "GET") {
+          const row = await env.DB.prepare("SELECT email FROM account_auth WHERE uid = ?").bind(uid).first();
+          return json({ email: row?.email || "" });
+        }
+        const body = await request.json();
+        const email = String(body.email || "").trim().toLowerCase();
+        if (email.length > 254 || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) return json({ error: "Enter a valid email address." }, 400);
+        if (!(await verifyAccountPassword(env, uid, String(body.currentPassword || "")))) return json({ error: "Incorrect Gaur account password." }, 401);
+        const existing = await env.DB.prepare("SELECT uid FROM account_auth WHERE email = ? AND uid <> ?").bind(email, uid).first();
+        if (existing) return json({ error: "That email address is already linked to another Gaur account." }, 409);
+        await env.DB.prepare("UPDATE account_auth SET email = ? WHERE uid = ?").bind(email, uid).run();
+        return json({ ok: true, email });
+      } catch (error) {
+        return json({ error: error.message || "Recovery email could not be saved." }, 400);
+      }
+    }
+
     if (request.method === "POST" && url.pathname === "/password-reset") {
       try {
         const auth = request.headers.get("Authorization") || "";
@@ -262,6 +285,61 @@ export default {
       }
     }
 
+    if (request.method === "POST" && url.pathname === "/forgot-password") {
+      try {
+        const body = await request.json();
+        const email = String(body.email || "").trim().toLowerCase();
+        if (email.length > 254 || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) return json({ error: "Enter the recovery email saved to your Gaur account." }, 400);
+        if (!env.RESEND_API_KEY || !env.EMAIL_FROM) return json({ error: "Email recovery is not configured on the server yet." }, 503);
+        const account = await env.DB.prepare("SELECT uid, username FROM account_auth WHERE email = ?").bind(email).first();
+        if (account) {
+          const bytes = crypto.getRandomValues(new Uint8Array(4));
+          const code = String(((bytes[0] << 24) | (bytes[1] << 16) | (bytes[2] << 8) | bytes[3]) >>> 0).slice(0, 6).padStart(6, "0");
+          const codeHash = await digest(account.uid + ":" + code);
+          const now = Math.floor(Date.now() / 1000);
+          await env.DB.prepare("INSERT INTO password_reset_codes (uid, code_hash, expires_at, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(uid) DO UPDATE SET code_hash=excluded.code_hash, expires_at=excluded.expires_at, created_at=excluded.created_at")
+            .bind(account.uid, codeHash, now + 900, now).run();
+          const sent = await fetch("https://api.resend.com/emails", {
+            method: "POST",
+            headers: { "Authorization": "Bearer " + env.RESEND_API_KEY, "Content-Type": "application/json" },
+            body: JSON.stringify({ from: env.EMAIL_FROM, to: [email], subject: "Your Gaur AI password reset code", text: "Your Gaur AI password reset code is " + code + ". It expires in 15 minutes. If you did not request this, ignore this email." })
+          });
+          if (!sent.ok) {
+            console.error("Password recovery email delivery failed:", sent.status);
+            return json({ error: "Could not send the recovery email. Please try again later." }, 503);
+          }
+        }
+        return json({ ok: true, message: "If that email is registered, a reset code has been sent." });
+      } catch (error) {
+        console.error("Password recovery request failed:", error);
+        return json({ error: "Password recovery is temporarily unavailable." }, 503);
+      }
+    }
+    if (request.method === "POST" && url.pathname === "/password-reset-email") {
+      try {
+        const body = await request.json();
+        const email = String(body.email || "").trim().toLowerCase();
+        const code = String(body.code || "").trim();
+        const newPassword = String(body.newPassword || "");
+        if (newPassword.length < 8 || newPassword.length > 128) return json({ error: "New password must be 8–128 characters." }, 400);
+        if (!/^\\d{6}$/.test(code)) return json({ error: "Enter the 6-digit code sent to your email." }, 400);
+        const account = await env.DB.prepare("SELECT uid FROM account_auth WHERE email = ?").bind(email).first();
+        if (!account) return json({ error: "Invalid or expired recovery code." }, 400);
+        const record = await env.DB.prepare("SELECT code_hash, expires_at FROM password_reset_codes WHERE uid = ?").bind(account.uid).first();
+        if (!record || record.expires_at < Math.floor(Date.now() / 1000) || (await digest(account.uid + ":" + code)) !== record.code_hash) return json({ error: "Invalid or expired recovery code." }, 400);
+        const salt = hex(crypto.getRandomValues(new Uint8Array(16)));
+        const hash = await passwordHash(newPassword, salt);
+        await env.DB.prepare("UPDATE account_auth SET salt = ?, password_hash = ? WHERE uid = ?").bind(salt, hash, account.uid).run();
+        await env.DB.prepare("DELETE FROM password_reset_codes WHERE uid = ?").bind(account.uid).run();
+        await env.DB.prepare("DELETE FROM sessions WHERE uid = ?").bind(account.uid).run();
+        await env.DB.prepare("DELETE FROM session_auth_time WHERE uid = ?").bind(account.uid).run();
+        return json({ ok: true, changed: true });
+      } catch (error) {
+        console.error("Email password reset failed:", error);
+        return json({ error: "Password reset is temporarily unavailable." }, 503);
+      }
+    }
+
     if (request.method !== "POST" || url.pathname !== "/chat") return json({ error: "Not found" }, 404);
     let uid;
     try { ({ uid } = await requireUser(request,env)); }
@@ -310,7 +388,8 @@ export default {
       const updated = await env.DB.prepare("SELECT credits FROM users WHERE uid = ?").bind(uid).first();
       return json({ reply, credits: updated.credits, agent: agentId, model: agent.model, provider });
     } catch (error) {
-      return json({ error: "Gaur AI is temporarily unavailable. Please try again later." }, 503);
+      console.error("Gaur AI chat failed:", error?.message || "unknown error");
+      return json({ error: error?.message || "Gaur AI is temporarily unavailable. Please try again later." }, 503);
     }
   }
 };
