@@ -1,4 +1,4 @@
-package com.gaur.ai
+package Shadex.r21
 
 import android.content.Intent
 import android.net.Uri
