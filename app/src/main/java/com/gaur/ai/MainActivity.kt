@@ -83,22 +83,36 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(Unit) {
                 delay(1900)
                 showSplash = false
-                if (!autoLoadStarted) {
+                val modelFile = File(filesDir, "gaur-qwen3-0.6b.litertlm")
+                val loadWasInterrupted = prefs.getBoolean("model_load_in_progress", false)
+                val modelPreviouslyWorked = prefs.getBoolean("model_load_succeeded", false)
+
+                // A native model initialization can terminate the process without throwing
+                // a Kotlin exception. If that happened, never repeat the same load on launch.
+                if (loadWasInterrupted || (modelFile.exists() && !modelPreviouslyWorked)) {
+                    prefs.edit().putBoolean("model_load_in_progress", false).apply()
+                    modelReady = false
+                    busy = false
+                    status = "The model could not start safely. Gaur AI has opened without loading it. Use Settings to retry only if you want to test it again."
+                } else if (!autoLoadStarted) {
                     autoLoadStarted = true
                     busy = true
-                    status = "Downloading Gaur AI model… This is a one-time download (about 328 MB). Wi-Fi recommended."
+                    prefs.edit().putBoolean("model_load_in_progress", true).apply()
+                    status = if (modelFile.exists()) "Loading your downloaded offline AI model…" else "Downloading Gaur AI model… This is a one-time download (about 328 MB). Wi-Fi recommended."
                     if (engine == null) engine = LiteRtRuntime()
                     engine!!.downloadAndLoadModel(
                         "https://huggingface.co/litert-community/Qwen3-0.6B/resolve/main/Qwen3-0.6B_dynamic_wi4b32_afp32.litertlm",
-                        File(filesDir, "gaur-qwen3-0.6b.litertlm"),
+                        modelFile,
                         cacheDir.absolutePath,
                         messages,
                         { percent -> runOnUiThread { downloadProgress = percent; status = "Downloading offline AI model… $percent%" } }
                     ) { error ->
                         runOnUiThread {
+                            prefs.edit().putBoolean("model_load_in_progress", false).apply()
                             busy = false
                             downloadProgress = -1
                             if (error == null) {
+                                prefs.edit().putBoolean("model_load_succeeded", true).apply()
                                 loadedMode = mode
                                 modelReady = true
                                 status = "Offline AI ready."
