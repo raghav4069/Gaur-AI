@@ -17,6 +17,34 @@ const AGENTS = {
 };
 function json(data, status = 200) { return new Response(JSON.stringify(data), { status, headers: CORS }); }
 
+async function callExternalProvider(provider, apiKey, agent, messages, firstReply) {
+  const systemPrompt = agent.prompt + (firstReply ? " In your first reply of a new conversation, briefly introduce yourself and explain in one sentence why you are here and what you specialize in, then answer the user's question." : "");
+  const allMessages = [{ role: "system", content: systemPrompt }, ...messages];
+  let response, data, reply = "";
+  if (provider === "rewind") {
+    response = await fetch("https://api.rewind.ai/v1/chat/completions/", { method: "POST", headers: { "Authorization": "Bearer " + apiKey, "Content-Type": "application/json" }, body: JSON.stringify({ model: "qwen/qwen3.5-9b", messages: allMessages, max_tokens: 1400, temperature: 0.6 }) });
+    data = await response.json().catch(() => ({})); reply = data?.choices?.[0]?.message?.content ?? "";
+  } else if (provider === "gemini") {
+    const contents = messages.map(m => ({ role: m.role === "assistant" ? "model" : "user", parts: [{ text: m.content }] }));
+    response = await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=" + encodeURIComponent(apiKey), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ systemInstruction: { parts: [{ text: systemPrompt }] }, contents, generationConfig: { maxOutputTokens: 1400, temperature: 0.6 } }) });
+    data = await response.json().catch(() => ({})); reply = data?.candidates?.[0]?.content?.parts?.map(p => p.text || "").join("") ?? "";
+  } else if (provider === "openai" || provider === "grok") {
+    const endpoint = provider === "openai" ? "https://api.openai.com/v1/chat/completions" : "https://api.x.ai/v1/chat/completions";
+    const model = provider === "openai" ? "gpt-4.1-mini" : "grok-3-mini";
+    response = await fetch(endpoint, { method: "POST", headers: { "Authorization": "Bearer " + apiKey, "Content-Type": "application/json" }, body: JSON.stringify({ model, messages: allMessages, max_tokens: 1400, temperature: 0.6 }) });
+    data = await response.json().catch(() => ({})); reply = data?.choices?.[0]?.message?.content ?? "";
+  } else if (provider === "claude") {
+    response = await fetch("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "x-api-key": apiKey, "anthropic-version": "2023-06-01", "content-type": "application/json" }, body: JSON.stringify({ model: "claude-3-5-haiku-latest", system: systemPrompt, messages: messages.map(m => ({ role: m.role, content: m.content })), max_tokens: 1400, temperature: 0.6 }) });
+    data = await response.json().catch(() => ({})); reply = data?.content?.filter(p => p.type === "text").map(p => p.text).join("") ?? "";
+  } else throw new Error("Unsupported AI provider.");
+  if (!response.ok) {
+    console.error("Provider request failed:", provider, response.status, data?.error?.message || data?.error || data?.message || "unknown error");
+    throw new Error("The selected AI provider rejected the request. Check the API key, billing, and model availability.");
+  }
+  if (typeof reply !== "string" || !reply.trim()) throw new Error("The selected AI provider returned an empty response.");
+  return reply;
+}
+
 const encoder = new TextEncoder();
 function hex(bytes) { return Array.from(bytes, b => b.toString(16).padStart(2,"0")).join(""); }
 async function digest(value) { return hex(new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(value)))); }
@@ -129,41 +157,28 @@ export default {
     const agent = AGENTS[agentId];
     try {
       let reply = "";
-      let provider = "cloudflare";
-      try {
-        const result = await env.AI.run(agent.model, {
-          messages: [{ role: "system", content: agent.prompt + (messages.filter(m => m.role === "user").length === 1 ? " In your first reply of a new conversation, briefly introduce yourself and explain in one sentence why you are here and what you specialize in, then answer the user's question." : "") }, ...messages],
-          max_tokens: 1400,
-          temperature: 0.6
-        });
-        reply = result?.response ?? result?.result ?? result?.output_text ?? result?.choices?.[0]?.message?.content ?? "";
-        if (typeof reply !== "string" || !reply.trim()) throw new Error("Cloudflare returned an empty response.");
-      } catch (cloudflareError) {
-        if (!env.REWIND_API_KEY) {
-          return json({ error: "Cloudflare AI is unavailable and the Rewind backup key has not been configured yet." }, 503);
+      const requestedProvider = typeof body.provider === "string" ? body.provider : "cloudflare";
+      const allowedProviders = ["cloudflare", "rewind", "gemini", "openai", "grok", "claude"];
+      if (!allowedProviders.includes(requestedProvider)) return json({ error: "Unsupported AI provider." }, 400);
+      const suppliedKey = typeof body.apiKey === "string" ? body.apiKey.slice(0, 500) : "";
+      let provider = requestedProvider;
+      const firstReply = messages.filter(m => m.role === "user").length === 1;
+      if (requestedProvider === "cloudflare") {
+        try {
+          const result = await env.AI.run(agent.model, {
+            messages: [{ role: "system", content: agent.prompt + (firstReply ? " In your first reply of a new conversation, briefly introduce yourself and explain in one sentence why you are here and what you specialize in, then answer the user's question." : "") }, ...messages],
+            max_tokens: 1400, temperature: 0.6
+          });
+          reply = result?.response ?? result?.result ?? result?.output_text ?? result?.choices?.[0]?.message?.content ?? "";
+          if (typeof reply !== "string" || !reply.trim()) throw new Error("Cloudflare returned an empty response.");
+        } catch (cloudflareError) {
+          if (!env.REWIND_API_KEY) return json({ error: "Cloudflare AI is unavailable and the server backup key is not configured." }, 503);
+          try { reply = await callExternalProvider("rewind", env.REWIND_API_KEY, agent, messages, firstReply); provider = "rewind-fallback"; }
+          catch { return json({ error: "Cloudflare and its configured backup provider are unavailable. Please try again later." }, 503); }
         }
-        const fallback = await fetch("https://api.rewind.ai/v1/chat/completions/", {
-          method: "POST",
-          headers: {
-            "Authorization": "Bearer " + env.REWIND_API_KEY,
-            "Content-Type": "application/json"
-          },
-          body: JSON.stringify({
-            model: "qwen/qwen3.5-9b",
-            messages: [{ role: "system", content: agent.prompt + (messages.filter(m => m.role === "user").length === 1 ? " In your first reply of a new conversation, briefly introduce yourself and explain in one sentence why you are here and what you specialize in, then answer the user's question." : "") }, ...messages],
-            max_tokens: 1400,
-            temperature: 0.6
-          })
-        });
-        const fallbackData = await fallback.json().catch(() => ({}));
-        if (!fallback.ok) {
-          return json({ error: "Both AI providers are currently unavailable. Please try again later." }, 503);
-        }
-        reply = fallbackData?.choices?.[0]?.message?.content ?? "";
-        provider = "rewind";
-        if (typeof reply !== "string" || !reply.trim()) {
-          return json({ error: "The backup AI returned an empty response." }, 502);
-        }
+      } else {
+        if (!suppliedKey) return json({ error: "Add an API key for the selected provider in Settings." }, 400);
+        reply = await callExternalProvider(requestedProvider, suppliedKey, agent, messages, firstReply);
       }
       const debit = await env.DB.prepare("UPDATE users SET credits = credits - 1 WHERE uid = ? AND credits >= 1").bind(uid).run();
       if (!debit.meta || debit.meta.changes !== 1) return json({ error: "Your Gaur credit balance is empty. No credits were deducted." }, 402);
