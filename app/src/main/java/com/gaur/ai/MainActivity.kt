@@ -205,6 +205,22 @@ class MainActivity : ComponentActivity() {
                             }
                         }
 
+                        Text(
+                            when (selectedAgent) {
+                                "assistant" -> "Why I'm here: General help, explanations, everyday questions and guidance."
+                                "study" -> "Why I'm here: Teach school and college topics, explain concepts and prepare you for exams."
+                                "think" -> "Why I'm here: Work through maths, logic and difficult problems carefully."
+                                "code" -> "Why I'm here: Write code, debug errors and help build software."
+                                "writer" -> "Why I'm here: Help create, improve and organise clear original writing."
+                                "translator" -> "Why I'm here: Translate languages while preserving meaning and tone."
+                                "research" -> "Why I'm here: Organise research, compare information and separate facts from uncertainty."
+                                else -> "Choose an agent for a specialised kind of help."
+                            },
+                            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 2.dp),
+                            color = Muted,
+                            fontSize = 11.sp
+                        )
+
                         LazyColumn(
                             Modifier.weight(1f).fillMaxWidth(),
                             contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 20.dp, bottom = 18.dp),
