@@ -53,10 +53,35 @@ async function passwordHash(password,salt) {
  const bits=await crypto.subtle.deriveBits({name:"PBKDF2",salt:encoder.encode(salt),iterations:100000,hash:"SHA-256"},key,256);
  return hex(new Uint8Array(bits));
 }
+
+async function verifyAccountPassword(env, uid, password) {
+  const account = await env.DB.prepare("SELECT salt, password_hash FROM account_auth WHERE uid = ?").bind(uid).first();
+  if (!account || typeof password !== "string" || password.length < 8 || password.length > 128) return false;
+  return (await passwordHash(password, account.salt)) === account.password_hash;
+}
+function toB64(bytes) { let s = ""; for (const b of bytes) s += String.fromCharCode(b); return btoa(s); }
+function fromB64(value) { return Uint8Array.from(atob(value), c => c.charCodeAt(0)); }
+async function providerKeyCryptoKey(env) {
+  if (!env.API_KEY_ENCRYPTION_SECRET || env.API_KEY_ENCRYPTION_SECRET.length < 32) throw new Error("API key encryption is not configured.");
+  const raw = await crypto.subtle.digest("SHA-256", encoder.encode(env.API_KEY_ENCRYPTION_SECRET));
+  return crypto.subtle.importKey("raw", raw, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+}
+async function encryptProviderKey(env, value) {
+  const key = await providerKeyCryptoKey(env), iv = crypto.getRandomValues(new Uint8Array(12));
+  const encrypted = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, encoder.encode(value));
+  return { iv: toB64(iv), ciphertext: toB64(new Uint8Array(encrypted)) };
+}
+async function decryptProviderKey(env, row) {
+  const key = await providerKeyCryptoKey(env);
+  const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: fromB64(row.iv) }, key, fromB64(row.ciphertext));
+  return new TextDecoder().decode(plain);
+}
+
 async function setupAuth(env) {
  await env.DB.prepare("CREATE TABLE IF NOT EXISTS account_auth (uid TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, salt TEXT NOT NULL, password_hash TEXT NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP)").run();
  await env.DB.prepare("CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, uid TEXT NOT NULL, expires_at INTEGER NOT NULL)").run();
  await env.DB.prepare("CREATE TABLE IF NOT EXISTS chat_conversations (uid TEXT NOT NULL, chat_id TEXT NOT NULL, title TEXT NOT NULL, messages_json TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (uid, chat_id))").run();
+ await env.DB.prepare("CREATE TABLE IF NOT EXISTS provider_api_keys (uid TEXT NOT NULL, provider TEXT NOT NULL, iv TEXT NOT NULL, ciphertext TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (uid, provider))").run();
 }
 async function issueSession(env,uid,username) {
  const token=hex(crypto.getRandomValues(new Uint8Array(32)));
@@ -181,6 +206,37 @@ export default {
         return json({ error: "Could not sync chat history to your account." }, 503);
       }
     }
+
+    if (request.method === "POST" && url.pathname === "/provider-keys") {
+      try {
+        const { uid } = await requireUser(request, env);
+        const body = await request.json();
+        const provider = String(body.provider || "");
+        const action = String(body.action || "get");
+        const validProviders = ["rewind", "gemini", "openai", "grok", "claude"];
+        if (!validProviders.includes(provider) || !["get", "save", "delete"].includes(action)) return json({ error: "Invalid provider key request." }, 400);
+        if (!(await verifyAccountPassword(env, uid, String(body.password || "")))) return json({ error: "Incorrect Gaur account password." }, 401);
+        if (action === "save") {
+          const value = String(body.apiKey || "").trim();
+          if (!value || value.length > 500) return json({ error: "Enter a valid API key." }, 400);
+          const encrypted = await encryptProviderKey(env, value);
+          await env.DB.prepare("INSERT INTO provider_api_keys (uid, provider, iv, ciphertext, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(uid, provider) DO UPDATE SET iv=excluded.iv, ciphertext=excluded.ciphertext, updated_at=excluded.updated_at")
+            .bind(uid, provider, encrypted.iv, encrypted.ciphertext, Date.now()).run();
+          return json({ ok: true, saved: true });
+        }
+        if (action === "delete") {
+          await env.DB.prepare("DELETE FROM provider_api_keys WHERE uid = ? AND provider = ?").bind(uid, provider).run();
+          return json({ ok: true, deleted: true });
+        }
+        const row = await env.DB.prepare("SELECT iv, ciphertext FROM provider_api_keys WHERE uid = ? AND provider = ?").bind(uid, provider).first();
+        if (!row) return json({ error: "No API key is saved for this provider." }, 404);
+        return json({ ok: true, apiKey: await decryptProviderKey(env, row) });
+      } catch (error) {
+        console.error("Provider key vault error:", error);
+        return json({ error: error.message || "Provider key operation failed." }, 503);
+      }
+    }
+
     if (request.method !== "POST" || url.pathname !== "/chat") return json({ error: "Not found" }, 404);
     let uid;
     try { ({ uid } = await requireUser(request,env)); }
@@ -201,7 +257,7 @@ export default {
       const requestedProvider = typeof body.provider === "string" ? body.provider : "cloudflare";
       const allowedProviders = ["cloudflare", "rewind", "gemini", "openai", "grok", "claude"];
       if (!allowedProviders.includes(requestedProvider)) return json({ error: "Unsupported AI provider." }, 400);
-      const suppliedKey = typeof body.apiKey === "string" ? body.apiKey.slice(0, 500) : "";
+
       let provider = requestedProvider;
       const firstReply = messages.filter(m => m.role === "user").length === 1;
       if (requestedProvider === "cloudflare") {
@@ -218,8 +274,10 @@ export default {
           catch { return json({ error: "Cloudflare and its configured backup provider are unavailable. Please try again later." }, 503); }
         }
       } else {
-        if (!suppliedKey) return json({ error: "Add an API key for the selected provider in Settings." }, 400);
-        reply = await callExternalProvider(requestedProvider, suppliedKey, agent, messages, firstReply);
+        const storedKey = await env.DB.prepare("SELECT iv, ciphertext FROM provider_api_keys WHERE uid = ? AND provider = ?").bind(uid, requestedProvider).first();
+        if (!storedKey) return json({ error: "Add an API key for the selected provider in Settings first." }, 400);
+        const providerKey = await decryptProviderKey(env, storedKey);
+        reply = await callExternalProvider(requestedProvider, providerKey, agent, messages, firstReply);
       }
       const debit = await env.DB.prepare("UPDATE users SET credits = credits - 1 WHERE uid = ? AND credits >= 1").bind(uid).run();
       if (!debit.meta || debit.meta.changes !== 1) return json({ error: "Your Gaur credit balance is empty. No credits were deducted." }, 402);
