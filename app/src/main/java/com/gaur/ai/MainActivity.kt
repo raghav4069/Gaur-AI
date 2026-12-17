@@ -542,8 +542,6 @@ class MainActivity : ComponentActivity() {
                                                 }
                                                 val idToken = sessionToken.ifBlank { throw Exception("Please sign in again.") }
                                                 val provider = selectedProvider
-                                                val apiKey = if (provider == "cloudflare") "" else readApiKey(activeUid, provider)
-                                                if (provider != "cloudflare" && apiKey.isBlank()) throw Exception("Add the selected provider's API key in Settings first.")
                                                 val requestBody = JSONObject().put("messages", payload).put("agent", activeAgent)
                                                     .put("provider", provider).toString()
                                                 val connection = (java.net.URL("https://gaur-ai-api.rgaur8321.workers.dev/chat").openConnection() as java.net.HttpURLConnection)
@@ -703,7 +701,9 @@ class MainActivity : ComponentActivity() {
                             if (selectedProvider != "cloudflare") Text("Your chosen provider may charge separately for API usage. Gaur credits still apply to successful replies.", color = Muted, fontSize = 11.sp)
                             OutlinedButton(onClick = {
                                 keyProvider = if (selectedProvider == "cloudflare") "rewind" else selectedProvider
-                                keyInput = signedInUser?.uid?.let { readApiKey(it, keyProvider) } ?: ""
+                                keyInput = ""
+                                keyPassword = ""
+                                keyStatus = ""
                                 showKeyManager = true
                             }, modifier = Modifier.fillMaxWidth()) { Text("Manage API keys", color = appAccent) }
                             Text("API keys are encrypted in your Cloudflare account and shared across your signed-in devices. Enter your Gaur password to view, save or remove a key.", color = Muted, fontSize = 11.sp)
