@@ -411,8 +411,6 @@ class MainActivity : ComponentActivity() {
                                                     save(messages, activeUid)
                                                     conversations = conversations.map { c -> if (c.id == activeChatId) c.copy(messages = messages) else c }
                                                     saveConversations(activeUid, conversations)
-                                                    conversations = conversations.map { c -> if (c.id == activeChatId) c.copy(messages = messages) else c }
-                                                    saveConversations(activeUid, conversations)
                                                     busy = false
                                                     status = "Online AI • Ready"
                                                 }
@@ -420,6 +418,8 @@ class MainActivity : ComponentActivity() {
                                                 runOnUiThread {
                                                     messages = messages + ChatMessage("assistant", "I couldn't connect to Gaur AI. Check your internet connection and try again.")
                                                     save(messages, activeUid)
+                                                    conversations = conversations.map { c -> if (c.id == activeChatId) c.copy(messages = messages) else c }
+                                                    saveConversations(activeUid, conversations)
                                                     busy = false
                                                     status = "Connection problem"
                                                 }
@@ -438,7 +438,7 @@ class MainActivity : ComponentActivity() {
                             )
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
                                 TextButton(onClick = { restore.launch(arrayOf("application/json", "*/*")) }) { Text("Restore backup", color = Muted, fontSize = 11.sp) }
-                                TextButton(onClick = { messages = emptyList(); signedInUser?.uid?.let { save(messages, it) }; status = "All messages deleted." }) { Text("Delete chat", color = Muted, fontSize = 11.sp) }
+                                TextButton(onClick = { messages = emptyList(); conversations = conversations.map { if (it.id == activeChatId) it.copy(messages = emptyList()) else it }; signedInUser?.uid?.let { save(messages, it); saveConversations(it, conversations) }; status = "Chat cleared." }) { Text("Delete chat", color = Muted, fontSize = 11.sp) }
                             }
                         }
                     }
@@ -534,7 +534,7 @@ class MainActivity : ComponentActivity() {
                                     Text(agent.second, color = Muted, fontSize = 12.sp)
                                     Text("$used used", color = Muted, fontSize = 12.sp)
                                 }
-                                LinearProgressIndicator(progress = { (used / 10000f).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth(), color = Accent, trackColor = Color(0xFF353840))
+                                LinearProgressIndicator(progress = { (used / 10000f).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth(), color = appAccent, trackColor = Color(0xFF353840))
                             }
                             Text("Signed in as: @${signedInUser?.username ?: "unknown"}", color = Muted, fontSize = 12.sp)
                             TextButton(onClick = {
@@ -545,11 +545,19 @@ class MainActivity : ComponentActivity() {
                             }) { Text("Sign out", color = Color(0xFFFF8A8A)) }
                             Divider(color = Color(0xFF353840))
                             TextButton(onClick = { backup.launch("gaur-ai-chat-backup.json"); showSettings = false }) { Text("Back up chat", color = appAccent) }
-                            TextButton(onClick = { restore.launch(arrayOf("application/json", "*/*")); showSettings = false }) { Text("Restore chat backup", color = Accent) }
-                            TextButton(onClick = { messages = emptyList(); conversations = conversations.map { if (it.id == activeChatId) it.copy(messages = emptyList()) else it }; signedInUser?.uid?.let { save(messages, it); saveConversations(it, conversations) }; status = "Chat cleared."; showSettings = false }) { Text("Delete all chat messages", color = Color(0xFFFF8A8A)) }
+                            TextButton(onClick = { restore.launch(arrayOf("application/json", "*/*")); showSettings = false }) { Text("Restore chat backup", color = appAccent) }
+                            TextButton(onClick = {
+                                messages = emptyList()
+                                val fresh = ChatConversation(java.util.UUID.randomUUID().toString(), "New chat", emptyList())
+                                conversations = listOf(fresh)
+                                activeChatId = fresh.id
+                                signedInUser?.uid?.let { save(messages, it); saveConversations(it, conversations) }
+                                status = "All chats cleared."
+                                showSettings = false
+                            }) { Text("Delete all chat messages", color = Color(0xFFFF8A8A)) }
                         }
                     },
-                    confirmButton = { TextButton(onClick = { showSettings = false }) { Text("Done", color = Accent) } },
+                    confirmButton = { TextButton(onClick = { showSettings = false }) { Text("Done", color = appAccent) } },
                     dismissButton = { TextButton(onClick = { showSettings = false }) { Text("Close", color = Muted) } }
                 )
             }
