@@ -30,11 +30,11 @@ async function callExternalProvider(provider, apiKey, agent, messages, firstRepl
     data = await response.json().catch(() => ({})); reply = data?.candidates?.[0]?.content?.parts?.map(p => p.text || "").join("") ?? "";
   } else if (provider === "openai" || provider === "grok") {
     const endpoint = provider === "openai" ? "https://api.openai.com/v1/chat/completions" : "https://api.x.ai/v1/chat/completions";
-    const model = provider === "openai" ? "gpt-4.1-mini" : "grok-3-mini";
+    const model = provider === "openai" ? "gpt-6-luna" : "grok-4.7";
     response = await fetch(endpoint, { method: "POST", headers: { "Authorization": "Bearer " + apiKey, "Content-Type": "application/json" }, body: JSON.stringify({ model, messages: allMessages, max_tokens: 1400, temperature: 0.6 }) });
     data = await response.json().catch(() => ({})); reply = data?.choices?.[0]?.message?.content ?? "";
   } else if (provider === "claude") {
-    response = await fetch("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "x-api-key": apiKey, "anthropic-version": "2023-06-01", "content-type": "application/json" }, body: JSON.stringify({ model: "claude-3-5-haiku-latest", system: systemPrompt, messages: messages.map(m => ({ role: m.role, content: m.content })), max_tokens: 1400, temperature: 0.6 }) });
+    response = await fetch("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "x-api-key": apiKey, "anthropic-version": "2023-06-01", "content-type": "application/json" }, body: JSON.stringify({ model: "claude-haiku-4-5-20251001", system: systemPrompt, messages: messages.map(m => ({ role: m.role, content: m.content })), max_tokens: 1400, temperature: 0.6 }) });
     data = await response.json().catch(() => ({})); reply = data?.content?.filter(p => p.type === "text").map(p => p.text).join("") ?? "";
   } else throw new Error("Unsupported AI provider.");
   if (!response.ok) {
