@@ -75,6 +75,7 @@ class MainActivity : ComponentActivity() {
             var busy by remember { mutableStateOf(false) }
             var showSplash by remember { mutableStateOf(true) }
             var showSettings by remember { mutableStateOf(false) }
+            var showMenu by remember { mutableStateOf(false) }
             var downloadProgress by remember { mutableStateOf(-1) }
             var autoLoadStarted by remember { mutableStateOf(false) }
             var status by remember { mutableStateOf("Preparing your offline AI…") }
@@ -175,15 +176,23 @@ class MainActivity : ComponentActivity() {
                             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            IconButton(onClick = { status = "Gaur AI • Offline assistant" }) {
-                                Icon(Icons.Default.Menu, "Menu", tint = Color.White)
+                            Box {
+                                IconButton(onClick = { showMenu = true }) {
+                                    Icon(Icons.Default.Menu, "Open menu", tint = Color.White)
+                                }
+                                DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }, modifier = Modifier.background(Panel)) {
+                                    DropdownMenuItem(text = { Text("New chat", color = Color.White) }, onClick = { messages = emptyList(); save(messages); status = "New conversation"; showMenu = false }, leadingIcon = { Icon(Icons.Default.Add, null, tint = Accent) })
+                                    DropdownMenuItem(text = { Text("Settings", color = Color.White) }, onClick = { showSettings = true; showMenu = false }, leadingIcon = { Icon(Icons.Default.Settings, null, tint = Accent) })
+                                    DropdownMenuItem(text = { Text("Back up chat", color = Color.White) }, onClick = { backup.launch("gaur-ai-chat-backup.json"); showMenu = false })
+                                    DropdownMenuItem(text = { Text("Restore backup", color = Color.White) }, onClick = { restore.launch(arrayOf("application/json", "*/*")); showMenu = false })
+                                }
                             }
                             Text("Gaur AI", Modifier.weight(1f), color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
                             IconButton(onClick = { messages = emptyList(); save(messages); status = "This conversation was cleared." }) {
                                 Icon(Icons.Default.DeleteOutline, "Clear conversation", tint = Muted)
                             }
-                            IconButton(onClick = { backup.launch("gaur-ai-chat-backup.json") }) {
-                                Icon(Icons.Default.Settings, "Backup settings", tint = Muted)
+                            IconButton(onClick = { showSettings = true }) {
+                                Icon(Icons.Default.Settings, "Settings", tint = Muted)
                             }
                         }
                         HorizontalDivider(color = Color(0xFF303238))
@@ -334,10 +343,10 @@ class MainActivity : ComponentActivity() {
                                 LinearProgressIndicator(progress = { downloadProgress / 100f }, modifier = Modifier.fillMaxWidth())
                                 Text("$downloadProgress% downloaded", color = Muted, fontSize = 12.sp)
                             }
-                            TextButton(onClick = {
-                                showSettings = false
-                                pickModel.launch(arrayOf("*/*"))
-                            }) { Text("Load model from file", color = Accent) }
+                            TextButton(onClick = { showSettings = false; pickModel.launch(arrayOf("*/*")) }) { Text("Load model from file", color = Accent) }
+                            TextButton(onClick = { backup.launch("gaur-ai-chat-backup.json"); showSettings = false }) { Text("Back up chat", color = Accent) }
+                            TextButton(onClick = { restore.launch(arrayOf("application/json", "*/*")); showSettings = false }) { Text("Restore chat backup", color = Accent) }
+                            TextButton(onClick = { messages = emptyList(); save(messages); status = "All messages deleted."; showSettings = false }) { Text("Delete all chat messages", color = Color(0xFFFF8A8A)) }
                             TextButton(onClick = {
                                 showSettings = false
                                 busy = true
@@ -362,11 +371,7 @@ class MainActivity : ComponentActivity() {
                             }) { Text("Download / retry automatic model", color = Accent) }
                         }
                     },
-                    confirmButton = {
-                        TextButton(onClick = { backup.launch("gaur-ai-chat-backup.json"); showSettings = false }) {
-                            Text("Back up chat", color = Accent)
-                        }
-                    },
+                    confirmButton = { TextButton(onClick = { showSettings = false }) { Text("Done", color = Accent) } },
                     dismissButton = {
                         TextButton(onClick = { showSettings = false }) { Text("Close", color = Muted) }
                     }
