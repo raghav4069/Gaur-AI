@@ -1,11 +1,5 @@
 package Shadex.r21
 
-import android.content.Intent
-import com.google.android.gms.auth.api.signin.GoogleSignIn
-import com.google.android.gms.auth.api.signin.GoogleSignInOptions
-import com.google.android.gms.common.api.ApiException
-import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.auth.GoogleAuthProvider
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
@@ -49,6 +43,7 @@ private val Muted = Color(0xFF9B9DA5)
 private val Accent = Color(0xFFB6C8FF)
 
 data class ChatMessage(val role: String, val text: String)
+data class GaurAccount(val uid: String, val username: String)
 
 class MainActivity : ComponentActivity() {
     private fun save(messages: List<ChatMessage>, uid: String) {
@@ -81,8 +76,14 @@ class MainActivity : ComponentActivity() {
             var showSettings by remember { mutableStateOf(false) }
             var showMenu by remember { mutableStateOf(false) }
             var status by remember { mutableStateOf("Online AI • Ready") }
-            val firebaseAuth = remember { FirebaseAuth.getInstance() }
-            var signedInUser by remember { mutableStateOf(firebaseAuth.currentUser) }
+            val authPrefs = remember { getSharedPreferences("gaur_auth", MODE_PRIVATE) }
+            var sessionToken by remember { mutableStateOf(authPrefs.getString("token", null) ?: "") }
+            var signedInUser by remember {
+                mutableStateOf(
+                    if (sessionToken.isNotBlank()) GaurAccount(authPrefs.getString("uid", "") ?: "", authPrefs.getString("username", "") ?: "")
+                    else null
+                )
+            }
             var authBusy by remember { mutableStateOf(false) }
             var authError by remember { mutableStateOf<String?>(null) }
             LaunchedEffect(signedInUser?.uid) {
@@ -94,7 +95,7 @@ class MainActivity : ComponentActivity() {
                 val uid = signedInUser?.uid
                 if (showSettings && uid != null) Thread {
                     try {
-                        val token = com.google.android.gms.tasks.Tasks.await(firebaseAuth.currentUser!!.getIdToken(false), 30, java.util.concurrent.TimeUnit.SECONDS).token ?: throw Exception("Please sign in again.")
+                        val token = sessionToken.ifBlank { throw Exception("Please sign in again.") }
                         val connection = (java.net.URL("https://gaur-ai-api.rgaur8321.workers.dev/account").openConnection() as java.net.HttpURLConnection)
                         connection.requestMethod = "GET"
                         connection.connectTimeout = 20000
@@ -113,31 +114,6 @@ class MainActivity : ComponentActivity() {
                     } catch (_: Exception) { }
                 }.start()
             }
-            val googleClient = remember {
-                val options = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
-                    .requestIdToken(getString(R.string.default_web_client_id))
-                    .requestEmail()
-                    .build()
-                GoogleSignIn.getClient(this@MainActivity, options)
-            }
-            val googleSignInLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-                val task = GoogleSignIn.getSignedInAccountFromIntent(result.data)
-                try {
-                    val account = task.getResult(ApiException::class.java)
-                    val credential = GoogleAuthProvider.getCredential(account.idToken, null)
-                    authBusy = true
-                    authError = null
-                    firebaseAuth.signInWithCredential(credential).addOnCompleteListener { taskResult ->
-                        authBusy = false
-                        if (taskResult.isSuccessful) signedInUser = firebaseAuth.currentUser
-                        else authError = taskResult.exception?.localizedMessage ?: "Google sign-in failed. Please try again."
-                    }
-                } catch (error: Exception) {
-                    authBusy = false
-                    authError = error.localizedMessage ?: "Google sign-in was cancelled or failed."
-                }
-            }
-
             LaunchedEffect(Unit) {
                 delay(1200)
                 showSplash = false
@@ -176,7 +152,42 @@ class MainActivity : ComponentActivity() {
                     GaurLoginScreen(
                         busy = authBusy,
                         error = authError,
-                        onGoogleSignIn = { googleSignInLauncher.launch(googleClient.signInIntent) }
+                        onAuth = { username, password, createAccount ->
+                            authBusy = true
+                            authError = null
+                            Thread {
+                                try {
+                                    val endpoint = if (createAccount) "/register" else "/login"
+                                    val body = JSONObject().put("username", username).put("password", password).toString()
+                                    val conn = (java.net.URL("https://gaur-ai-api.rgaur8321.workers.dev$endpoint").openConnection() as java.net.HttpURLConnection)
+                                    conn.requestMethod = "POST"
+                                    conn.connectTimeout = 20000
+                                    conn.readTimeout = 30000
+                                    conn.doOutput = true
+                                    conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                                    conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                                    val code = conn.responseCode
+                                    val raw = (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
+                                    conn.disconnect()
+                                    val data = JSONObject(raw)
+                                    if (code !in 200..299) throw Exception(data.optString("error", "Sign-in failed."))
+                                    val token = data.getString("token")
+                                    val uid = data.getString("uid")
+                                    val name = data.getString("username")
+                                    authPrefs.edit().putString("token", token).putString("uid", uid).putString("username", name).apply()
+                                    runOnUiThread {
+                                        sessionToken = token
+                                        signedInUser = GaurAccount(uid, name)
+                                        authBusy = false
+                                    }
+                                } catch (e: Exception) {
+                                    runOnUiThread {
+                                        authError = e.message ?: "Could not connect. Check your internet."
+                                        authBusy = false
+                                    }
+                                }
+                            }.start()
+                        }
                     )
                 } else {
                     Column(
@@ -309,7 +320,7 @@ class MainActivity : ComponentActivity() {
                                                         .put("role", if (item.role == "assistant") "assistant" else "user")
                                                         .put("content", item.text))
                                                 }
-                                                val idToken = com.google.android.gms.tasks.Tasks.await(firebaseAuth.currentUser!!.getIdToken(false), 30, java.util.concurrent.TimeUnit.SECONDS).token ?: throw Exception("Please sign in again.")
+                                                val idToken = sessionToken.ifBlank { throw Exception("Please sign in again.") }
                                                 val requestBody = JSONObject().put("messages", payload).put("agent", activeAgent).toString()
                                                 val connection = (java.net.URL("https://gaur-ai-api.rgaur8321.workers.dev/chat").openConnection() as java.net.HttpURLConnection)
                                                 connection.requestMethod = "POST"
@@ -374,7 +385,7 @@ class MainActivity : ComponentActivity() {
                             Divider(color = Color(0xFF353840))
                             Text("Gaur credits", color = Color.White, fontWeight = FontWeight.SemiBold)
                             Text(creditsBalance?.let { "$it / 10,000 credits remaining" } ?: "Loading your account credits…", color = Accent, fontSize = 14.sp)
-                            Text("Each successful AI reply uses 1 credit. Credits are linked to your Google account, shared across agents, and do not expire or reset automatically.", color = Muted, fontSize = 12.sp)
+                            Text("Each successful AI reply uses 1 credit. Credits are linked to your Gaur username, shared across agents, and do not expire or reset automatically.", color = Muted, fontSize = 12.sp)
                             listOf("assistant" to "Assistant", "study" to "Study", "think" to "Think", "code" to "Code", "writer" to "Writer", "translator" to "Translator", "research" to "Research").forEach { agent ->
                                 val used = agentUsage[agent.first] ?: 0
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -383,10 +394,10 @@ class MainActivity : ComponentActivity() {
                                 }
                                 LinearProgressIndicator(progress = { (used / 10000f).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth(), color = Accent, trackColor = Color(0xFF353840))
                             }
-                            Text("Signed in as: ${signedInUser?.email ?: "Google account"}", color = Muted, fontSize = 12.sp)
+                            Text("Signed in as: @${signedInUser?.username ?: "unknown"}", color = Muted, fontSize = 12.sp)
                             TextButton(onClick = {
-                                firebaseAuth.signOut()
-                                googleClient.signOut()
+                                authPrefs.edit().clear().apply()
+                                sessionToken = ""
                                 signedInUser = null
                                 showSettings = false
                             }) { Text("Sign out", color = Color(0xFFFF8A8A)) }
@@ -410,37 +421,59 @@ class MainActivity : ComponentActivity() {
 private fun GaurLoginScreen(
     busy: Boolean,
     error: String?,
-    onGoogleSignIn: () -> Unit
+    onAuth: (String, String, Boolean) -> Unit
 ) {
+    var username by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var createAccount by remember { mutableStateOf(false) }
     Column(
-        Modifier.fillMaxSize().background(
-            Brush.verticalGradient(listOf(Color(0xFF191D2A), Ink))
-        ).padding(horizontal = 28.dp),
+        Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF191D2A), Ink))).padding(horizontal = 28.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        Gaur3DMark(112)
-        Spacer(Modifier.height(24.dp))
-        Text("Welcome to Gaur AI", color = Color.White, fontSize = 27.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(9.dp))
-        Text("Sign in to continue to your personal AI assistant.", color = Muted, fontSize = 14.sp)
-        Spacer(Modifier.height(34.dp))
-        Button(
-            onClick = onGoogleSignIn,
+        Gaur3DMark(100)
+        Spacer(Modifier.height(22.dp))
+        Text(if (createAccount) "Create your Gaur account" else "Welcome to Gaur AI", color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(8.dp))
+        Text(if (createAccount) "Choose a username and password." else "Sign in with your Gaur username.", color = Muted, fontSize = 13.sp)
+        Spacer(Modifier.height(25.dp))
+        OutlinedTextField(
+            value = username, onValueChange = { username = it.trim().lowercase().take(24) },
+            modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("Username") },
+            placeholder = { Text("e.g. raghav_10") }, enabled = !busy,
+            colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White, focusedBorderColor = Accent, unfocusedBorderColor = Muted, focusedLabelColor = Accent, unfocusedLabelColor = Muted)
+        )
+        Spacer(Modifier.height(12.dp))
+        OutlinedTextField(
+            value = password, onValueChange = { password = it.take(128) },
+            modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("Password") },
+            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
             enabled = !busy,
-            modifier = Modifier.fillMaxWidth().height(54.dp),
-            shape = RoundedCornerShape(16.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color(0xFF17191D))
-        ) {
-            if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-            else Text("Continue with Google", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White, focusedBorderColor = Accent, unfocusedBorderColor = Muted, focusedLabelColor = Accent, unfocusedLabelColor = Muted)
+        )
+        if (createAccount) {
+            Spacer(Modifier.height(7.dp))
+            Text("3–24 characters for username; password at least 8 characters.", color = Muted, fontSize = 10.sp)
         }
         if (error != null) {
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(12.dp))
             Text(error, color = Color(0xFFFF9A9A), fontSize = 12.sp)
         }
-        Spacer(Modifier.height(22.dp))
-        Text("Your account keeps your sign-in identity separate.", color = Muted, fontSize = 11.sp)
+        Spacer(Modifier.height(20.dp))
+        Button(
+            onClick = { onAuth(username, password, createAccount) },
+            enabled = !busy && username.length >= 3 && password.length >= 8,
+            modifier = Modifier.fillMaxWidth().height(52.dp),
+            shape = RoundedCornerShape(16.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Color(0xFF17191D))
+        ) {
+            if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+            else Text(if (createAccount) "Create account" else "Log in", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+        }
+        TextButton(onClick = { createAccount = !createAccount }) {
+            Text(if (createAccount) "Already have an account? Log in" else "New here? Create an account", color = Accent, fontSize = 12.sp)
+        }
+        Text("Your account and credits stay separate from other users.", color = Muted, fontSize = 10.sp)
     }
 }
 
