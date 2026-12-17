@@ -1,6 +1,11 @@
 package Shadex.r21
 
 import android.content.Intent
+import com.google.android.gms.auth.api.signin.GoogleSignIn
+import com.google.android.gms.auth.api.signin.GoogleSignInOptions
+import com.google.android.gms.common.api.ApiException
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.GoogleAuthProvider
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
@@ -74,6 +79,34 @@ class MainActivity : ComponentActivity() {
             var showSettings by remember { mutableStateOf(false) }
             var showMenu by remember { mutableStateOf(false) }
             var status by remember { mutableStateOf("Online AI • Ready") }
+            val firebaseAuth = remember { FirebaseAuth.getInstance() }
+            var signedInUser by remember { mutableStateOf(firebaseAuth.currentUser) }
+            var authBusy by remember { mutableStateOf(false) }
+            var authError by remember { mutableStateOf<String?>(null) }
+            val googleClient = remember {
+                val options = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
+                    .requestIdToken(getString(R.string.default_web_client_id))
+                    .requestEmail()
+                    .build()
+                GoogleSignIn.getClient(this@MainActivity, options)
+            }
+            val googleSignInLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+                val task = GoogleSignIn.getSignedInAccountFromIntent(result.data)
+                try {
+                    val account = task.getResult(ApiException::class.java)
+                    val credential = GoogleAuthProvider.getCredential(account.idToken, null)
+                    authBusy = true
+                    authError = null
+                    firebaseAuth.signInWithCredential(credential).addOnCompleteListener { taskResult ->
+                        authBusy = false
+                        if (taskResult.isSuccessful) signedInUser = firebaseAuth.currentUser
+                        else authError = taskResult.exception?.localizedMessage ?: "Google sign-in failed. Please try again."
+                    }
+                } catch (error: Exception) {
+                    authBusy = false
+                    authError = error.localizedMessage ?: "Google sign-in was cancelled or failed."
+                }
+            }
 
             LaunchedEffect(Unit) {
                 delay(1200)
@@ -109,6 +142,12 @@ class MainActivity : ComponentActivity() {
             )) {
                 if (showSplash) {
                     GaurSplash()
+                } else if (signedInUser == null) {
+                    GaurLoginScreen(
+                        busy = authBusy,
+                        error = authError,
+                        onGoogleSignIn = { googleSignInLauncher.launch(googleClient.signInIntent) }
+                    )
                 } else {
                     Column(
                         Modifier.fillMaxSize().background(Ink)
@@ -270,6 +309,13 @@ class MainActivity : ComponentActivity() {
                             Text("AI service", color = Color.White, fontWeight = FontWeight.SemiBold)
                             Text("Online AI powered by Cloudflare Workers AI. An internet connection is required. Chat messages are sent to the AI service to generate replies.", color = Muted)
                             Text("Model: Gemma 4 (hosted)", color = Muted, fontSize = 12.sp)
+                            Text("Signed in as: ${signedInUser?.email ?: "Google account"}", color = Muted, fontSize = 12.sp)
+                            TextButton(onClick = {
+                                firebaseAuth.signOut()
+                                googleClient.signOut()
+                                signedInUser = null
+                                showSettings = false
+                            }) { Text("Sign out", color = Color(0xFFFF8A8A)) }
                             Divider(color = Color(0xFF353840))
                             TextButton(onClick = { backup.launch("gaur-ai-chat-backup.json"); showSettings = false }) { Text("Back up chat", color = Accent) }
                             TextButton(onClick = { restore.launch(arrayOf("application/json", "*/*")); showSettings = false }) { Text("Restore chat backup", color = Accent) }
@@ -283,6 +329,45 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+}
+
+
+@Composable
+private fun GaurLoginScreen(
+    busy: Boolean,
+    error: String?,
+    onGoogleSignIn: () -> Unit
+) {
+    Column(
+        Modifier.fillMaxSize().background(
+            Brush.verticalGradient(listOf(Color(0xFF191D2A), Ink))
+        ).padding(horizontal = 28.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Gaur3DMark(112)
+        Spacer(Modifier.height(24.dp))
+        Text("Welcome to Gaur AI", color = Color.White, fontSize = 27.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(9.dp))
+        Text("Sign in to continue to your personal AI assistant.", color = Muted, fontSize = 14.sp)
+        Spacer(Modifier.height(34.dp))
+        Button(
+            onClick = onGoogleSignIn,
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth().height(54.dp),
+            shape = RoundedCornerShape(16.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color(0xFF17191D))
+        ) {
+            if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+            else Text("Continue with Google", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+        }
+        if (error != null) {
+            Spacer(Modifier.height(16.dp))
+            Text(error, color = Color(0xFFFF9A9A), fontSize = 12.sp)
+        }
+        Spacer(Modifier.height(22.dp))
+        Text("Your account keeps your sign-in identity separate.", color = Muted, fontSize = 11.sp)
+    }
 }
 
 @Composable
