@@ -86,7 +86,7 @@ export default {
       let provider = "cloudflare";
       try {
         const result = await env.AI.run(agent.model, {
-          messages: [{ role: "system", content: agent.prompt }, ...messages],
+          messages: [{ role: "system", content: agent.prompt + (messages.filter(m => m.role === "user").length === 1 ? " In your first reply of a new conversation, briefly introduce yourself and explain in one sentence why you are here and what you specialize in, then answer the user's question." : "") }, ...messages],
           max_tokens: 1400,
           temperature: 0.6
         });
@@ -104,7 +104,7 @@ export default {
           },
           body: JSON.stringify({
             model: "qwen/qwen3.5-9b",
-            messages: [{ role: "system", content: agent.prompt }, ...messages],
+            messages: [{ role: "system", content: agent.prompt + (messages.filter(m => m.role === "user").length === 1 ? " In your first reply of a new conversation, briefly introduce yourself and explain in one sentence why you are here and what you specialize in, then answer the user's question." : "") }, ...messages],
             max_tokens: 1400,
             temperature: 0.6
           })
