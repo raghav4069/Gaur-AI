@@ -107,6 +107,25 @@ class MainActivity : ComponentActivity() {
         return result
     }
 
+    private fun resetAccountPassword(token: String, newPassword: String, currentPassword: String = ""): JSONObject {
+        val connection = (java.net.URL("https://gaur-ai-api.rgaur8321.workers.dev/password-reset").openConnection() as java.net.HttpURLConnection)
+        connection.requestMethod = "POST"
+        connection.connectTimeout = 20000
+        connection.readTimeout = 30000
+        connection.doOutput = true
+        connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+        connection.setRequestProperty("Authorization", "Bearer $token")
+        val body = JSONObject().put("newPassword", newPassword)
+        if (currentPassword.isNotBlank()) body.put("currentPassword", currentPassword)
+        connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+        val code = connection.responseCode
+        val raw = (if (code in 200..299) connection.inputStream else connection.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
+        connection.disconnect()
+        val result = JSONObject(raw.ifBlank { "{}" })
+        if (code !in 200..299) throw Exception(result.optString("error", "Password reset failed."))
+        return result
+    }
+
     private fun save(messages: List<ChatMessage>, uid: String) {
         val a = JSONArray()
         messages.forEach { a.put(JSONObject().put("role", it.role).put("text", it.text)) }
@@ -205,6 +224,12 @@ class MainActivity : ComponentActivity() {
             var selectedProvider by remember { mutableStateOf("cloudflare") }
             var providerMenuExpanded by remember { mutableStateOf(false) }
             var showKeyManager by remember { mutableStateOf(false) }
+            var showPasswordReset by remember { mutableStateOf(false) }
+            var resetCurrentPassword by remember { mutableStateOf("") }
+            var resetNewPassword by remember { mutableStateOf("") }
+            var resetConfirmPassword by remember { mutableStateOf("") }
+            var resetStatus by remember { mutableStateOf("") }
+            var resetBusy by remember { mutableStateOf(false) }
             var keyProvider by remember { mutableStateOf("rewind") }
             var keyInput by remember { mutableStateOf("") }
             var showKeyText by remember { mutableStateOf(false) }
@@ -719,6 +744,14 @@ class MainActivity : ComponentActivity() {
                                 }
                                 LinearProgressIndicator(progress = { (used / 10000f).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth(), color = appAccent, trackColor = Color(0xFF353840))
                             }
+                            OutlinedButton(onClick = {
+                                resetCurrentPassword = ""
+                                resetNewPassword = ""
+                                resetConfirmPassword = ""
+                                resetStatus = ""
+                                showPasswordReset = true
+                            }, modifier = Modifier.fillMaxWidth()) { Text("Reset account password", color = appAccent) }
+                            Text("If you signed in within the last 10 minutes, you can reset without entering the old password. After 10 minutes, current-password verification is required.", color = Muted, fontSize = 11.sp)
                             Text("Signed in as: @${signedInUser?.username ?: "unknown"}", color = Muted, fontSize = 12.sp)
                             TextButton(onClick = {
                                 authPrefs.edit().clear().apply()
@@ -742,6 +775,49 @@ class MainActivity : ComponentActivity() {
                     },
                     confirmButton = { TextButton(onClick = { showSettings = false }) { Text("Done", color = appAccent) } },
                     dismissButton = { TextButton(onClick = { showSettings = false }) { Text("Close", color = Muted) } }
+                )
+            }
+
+            if (showPasswordReset) {
+                AlertDialog(
+                    onDismissRequest = { if (!resetBusy) showPasswordReset = false },
+                    containerColor = Panel,
+                    title = { Text("Reset Gaur account password", color = Color.White) },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                            Text("New password must contain at least 8 characters.", color = Muted, fontSize = 12.sp)
+                            OutlinedTextField(value = resetCurrentPassword, onValueChange = { resetCurrentPassword = it.take(128) }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("Current password (only if sign-in is over 10 min)") }, visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
+                            OutlinedTextField(value = resetNewPassword, onValueChange = { resetNewPassword = it.take(128) }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("New password") }, visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
+                            OutlinedTextField(value = resetConfirmPassword, onValueChange = { resetConfirmPassword = it.take(128) }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("Confirm new password") }, visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
+                            if (resetStatus.isNotBlank()) Text(resetStatus, color = appAccent, fontSize = 11.sp)
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(enabled = !resetBusy && resetNewPassword.length >= 8 && resetNewPassword == resetConfirmPassword, onClick = {
+                            resetBusy = true
+                            resetStatus = "Updating password securely…"
+                            val token = sessionToken
+                            val fresh = resetNewPassword
+                            val current = resetCurrentPassword
+                            Thread {
+                                try {
+                                    resetAccountPassword(token, fresh, current)
+                                    runOnUiThread {
+                                        resetStatus = "Password updated. Use your new password next time you sign in."
+                                        resetCurrentPassword = ""
+                                        resetNewPassword = ""
+                                        resetConfirmPassword = ""
+                                        resetBusy = false
+                                    }
+                                } catch (e: Exception) {
+                                    runOnUiThread { resetStatus = e.message ?: "Password reset failed."; resetBusy = false }
+                                }
+                            }.start()
+                        }) { Text(if (resetBusy) "Please wait…" else "Update password", color = appAccent) }
+                    },
+                    dismissButton = {
+                        TextButton(enabled = !resetBusy, onClick = { showPasswordReset = false }) { Text("Close", color = Muted) }
+                    }
                 )
             }
 
