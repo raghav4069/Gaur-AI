@@ -465,9 +465,16 @@ class MainActivity : ComponentActivity() {
                                             TextButton(onClick = {
                                                 conversations = conversations.filterNot { it.id == chat.id }
                                                 if (activeChatId == chat.id) {
-                                                    val next = conversations.firstOrNull()
-                                                    activeChatId = next?.id ?: ""
-                                                    messages = next?.messages ?: emptyList()
+                                                    if (conversations.isEmpty()) {
+                                                        val fresh = ChatConversation(java.util.UUID.randomUUID().toString(), "New chat", emptyList())
+                                                        conversations = listOf(fresh)
+                                                        activeChatId = fresh.id
+                                                        messages = emptyList()
+                                                    } else {
+                                                        val next = conversations.first()
+                                                        activeChatId = next.id
+                                                        messages = next.messages
+                                                    }
                                                 }
                                                 signedInUser?.uid?.let { saveConversations(it, conversations) }
                                             }) { Text("Delete", color = Color(0xFFFF8A8A)) }
