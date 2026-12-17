@@ -16,6 +16,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -104,6 +106,23 @@ class MainActivity : ComponentActivity() {
         connection.disconnect()
         val result = JSONObject(raw.ifBlank { "{}" })
         if (code !in 200..299) throw Exception(result.optString("error", "API key request failed."))
+        return result
+    }
+
+    private fun updateAccountEmail(token: String, email: String, password: String): JSONObject {
+        val connection = (java.net.URL("https://gaur-ai-api.rgaur8321.workers.dev/account-email").openConnection() as java.net.HttpURLConnection)
+        connection.requestMethod = "POST"
+        connection.connectTimeout = 20000
+        connection.readTimeout = 30000
+        connection.doOutput = true
+        connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+        connection.setRequestProperty("Authorization", "Bearer $token")
+        connection.outputStream.use { it.write(JSONObject().put("email", email).put("currentPassword", password).toString().toByteArray(Charsets.UTF_8)) }
+        val code = connection.responseCode
+        val raw = (if (code in 200..299) connection.inputStream else connection.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
+        connection.disconnect()
+        val result = JSONObject(raw.ifBlank { "{}" })
+        if (code !in 200..299) throw Exception(result.optString("error", "Email could not be saved."))
         return result
     }
 
@@ -230,6 +249,11 @@ class MainActivity : ComponentActivity() {
             var resetConfirmPassword by remember { mutableStateOf("") }
             var resetStatus by remember { mutableStateOf("") }
             var resetBusy by remember { mutableStateOf(false) }
+            var accountEmail by remember { mutableStateOf("") }
+            var emailPassword by remember { mutableStateOf("") }
+            var emailStatus by remember { mutableStateOf("") }
+            var emailBusy by remember { mutableStateOf(false) }
+            var showEmailSettings by remember { mutableStateOf(false) }
             var keyProvider by remember { mutableStateOf("rewind") }
             var keyInput by remember { mutableStateOf("") }
             var showKeyText by remember { mutableStateOf(false) }
@@ -687,7 +711,24 @@ class MainActivity : ComponentActivity() {
                     containerColor = Panel,
                     title = { Text("Gaur AI settings", color = Color.White) },
                     text = {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("Account security", color = Color.White, fontWeight = FontWeight.SemiBold)
+                            OutlinedButton(onClick = {
+                                resetCurrentPassword = ""
+                                resetNewPassword = ""
+                                resetConfirmPassword = ""
+                                resetStatus = ""
+                                showPasswordReset = true
+                            }, modifier = Modifier.fillMaxWidth()) { Text("Reset account password", color = appAccent) }
+                            Text("If you signed in within the last 10 minutes, you can reset without entering the old password. After 10 minutes, current-password verification is required.", color = Muted, fontSize = 11.sp)
+                            Divider(color = Color(0xFF353840))
+                            OutlinedButton(onClick = {
+                                accountEmail = ""
+                                emailPassword = ""
+                                emailStatus = ""
+                                showEmailSettings = true
+                            }, modifier = Modifier.fillMaxWidth()) { Text("Add / update recovery email", color = appAccent) }
+                            Text("Add an email address to prepare account recovery. Email recovery becomes active after the server email sender is configured.", color = Muted, fontSize = 11.sp)
                             Text("Appearance", color = Color.White, fontWeight = FontWeight.SemiBold)
                             Text("Choose your accent colour", color = Muted, fontSize = 12.sp)
                             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -744,14 +785,6 @@ class MainActivity : ComponentActivity() {
                                 }
                                 LinearProgressIndicator(progress = { (used / 10000f).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth(), color = appAccent, trackColor = Color(0xFF353840))
                             }
-                            OutlinedButton(onClick = {
-                                resetCurrentPassword = ""
-                                resetNewPassword = ""
-                                resetConfirmPassword = ""
-                                resetStatus = ""
-                                showPasswordReset = true
-                            }, modifier = Modifier.fillMaxWidth()) { Text("Reset account password", color = appAccent) }
-                            Text("If you signed in within the last 10 minutes, you can reset without entering the old password. After 10 minutes, current-password verification is required.", color = Muted, fontSize = 11.sp)
                             Text("Signed in as: @${signedInUser?.username ?: "unknown"}", color = Muted, fontSize = 12.sp)
                             TextButton(onClick = {
                                 authPrefs.edit().clear().apply()
@@ -775,6 +808,40 @@ class MainActivity : ComponentActivity() {
                     },
                     confirmButton = { TextButton(onClick = { showSettings = false }) { Text("Done", color = appAccent) } },
                     dismissButton = { TextButton(onClick = { showSettings = false }) { Text("Close", color = Muted) } }
+                )
+            }
+
+            if (showEmailSettings) {
+                AlertDialog(
+                    onDismissRequest = { if (!emailBusy) showEmailSettings = false },
+                    containerColor = Panel,
+                    title = { Text("Recovery email", color = Color.White) },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                            OutlinedTextField(value = accountEmail, onValueChange = { accountEmail = it.take(254) }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("Email address") })
+                            OutlinedTextField(value = emailPassword, onValueChange = { emailPassword = it.take(128) }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("Current Gaur password") }, visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
+                            Text("Your current password is required to change the recovery address.", color = Muted, fontSize = 11.sp)
+                            if (emailStatus.isNotBlank()) Text(emailStatus, color = appAccent, fontSize = 11.sp)
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(enabled = !emailBusy && accountEmail.contains("@") && emailPassword.length >= 8, onClick = {
+                            emailBusy = true
+                            emailStatus = "Saving recovery email…"
+                            val token = sessionToken
+                            val address = accountEmail.trim()
+                            val password = emailPassword
+                            Thread {
+                                try {
+                                    updateAccountEmail(token, address, password)
+                                    runOnUiThread { emailStatus = "Recovery email saved."; emailPassword = ""; emailBusy = false }
+                                } catch (e: Exception) {
+                                    runOnUiThread { emailStatus = e.message ?: "Could not save email."; emailBusy = false }
+                                }
+                            }.start()
+                        }) { Text(if (emailBusy) "Please wait…" else "Save email", color = appAccent) }
+                    },
+                    dismissButton = { TextButton(enabled = !emailBusy, onClick = { showEmailSettings = false }) { Text("Close", color = Muted) } }
                 )
             }
 
