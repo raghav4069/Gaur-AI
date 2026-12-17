@@ -1,6 +1,5 @@
 package com.gaur.ai
 
-import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -8,136 +7,363 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.google.mediapipe.tasks.genai.llminference.LlmInference
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import kotlinx.coroutines.delay
+
+private val Ink = Color(0xFF101114)
+private val Panel = Color(0xFF1B1D21)
+private val Muted = Color(0xFF9B9DA5)
+private val Accent = Color(0xFFB6C8FF)
 
 data class ChatMessage(val role: String, val text: String)
 
 class MainActivity : ComponentActivity() {
     private var engine: LlmInference? = null
+    private var loadedMode: String? = null
     private val prefs by lazy { getSharedPreferences("gaur_ai", MODE_PRIVATE) }
+
     private fun save(messages: List<ChatMessage>) {
         val a = JSONArray()
         messages.forEach { a.put(JSONObject().put("role", it.role).put("text", it.text)) }
         prefs.edit().putString("messages", a.toString()).apply()
     }
+
     private fun load(): List<ChatMessage> = runCatching {
         val a = JSONArray(prefs.getString("messages", "[]"))
-        (0 until a.length()).map { val o = a.getJSONObject(it); ChatMessage(o.getString("role"), o.getString("text")) }
+        (0 until a.length()).map {
+            val o = a.getJSONObject(it)
+            ChatMessage(o.getString("role"), o.getString("text"))
+        }
     }.getOrDefault(emptyList())
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.statusBarColor = android.graphics.Color.rgb(16, 17, 20)
+        window.navigationBarColor = android.graphics.Color.rgb(16, 17, 20)
         setContent {
             var messages by remember { mutableStateOf(load()) }
             var prompt by remember { mutableStateOf("") }
             var mode by remember { mutableStateOf("Lite") }
             var modelReady by remember { mutableStateOf(false) }
             var busy by remember { mutableStateOf(false) }
-            var status by remember { mutableStateOf("Choose a local .task model to start chatting offline.") }
+            var showSplash by remember { mutableStateOf(true) }
+            var status by remember { mutableStateOf("Load a compatible model to begin chatting offline.") }
+
+            LaunchedEffect(Unit) {
+                delay(1900)
+                showSplash = false
+            }
+
             val pickModel = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
                 if (uri != null) {
-                    contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    val dest = File(filesDir, if (mode == "Lite") "lite.task" else "advanced.task")
-                    contentResolver.openInputStream(uri)?.use { input -> dest.outputStream().use(input::copyTo) }
                     runCatching {
+                        contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    status = "Copying model to this device…"
+                    val dest = File(filesDir, if (mode == "Lite") "lite.task" else "advanced.task")
+                    runCatching {
+                        contentResolver.openInputStream(uri)!!.use { input ->
+                            dest.outputStream().use { output -> input.copyTo(output) }
+                        }
                         engine?.close()
-                        engine = LlmInference.createFromOptions(this@MainActivity,
-                            LlmInference.LlmInferenceOptions.builder().setModelPath(dest.absolutePath).setMaxTokens(512).build())
-                    }.onSuccess { modelReady = true; status = "$mode model loaded on this device." }
-                     .onFailure { modelReady = false; status = "Model could not load: ${it.message}" }
+                        engine = LlmInference.createFromOptions(
+                            this@MainActivity,
+                            LlmInference.LlmInferenceOptions.builder()
+                                .setModelPath(dest.absolutePath)
+                                .setMaxTokens(512)
+                                .build()
+                        )
+                        loadedMode = mode
+                    }.onSuccess {
+                        modelReady = true
+                        status = "$mode model ready • Running on this device"
+                    }.onFailure {
+                        modelReady = false
+                        status = "Could not load model: ${it.message ?: "unsupported model"}"
+                    }
                 }
             }
+
             val backup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
                 if (uri != null) contentResolver.openOutputStream(uri)?.use { out ->
-                    val arr = JSONArray(); messages.forEach { arr.put(JSONObject().put("role", it.role).put("text", it.text)) }
+                    val arr = JSONArray()
+                    messages.forEach { arr.put(JSONObject().put("role", it.role).put("text", it.text)) }
                     out.write(arr.toString(2).toByteArray())
                 }
             }
             val restore = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
                 if (uri != null) runCatching {
                     val raw = contentResolver.openInputStream(uri)!!.bufferedReader().readText()
-                    val a = JSONArray(raw); messages = (0 until a.length()).map { val o=a.getJSONObject(it); ChatMessage(o.getString("role"),o.getString("text")) }; save(messages)
-                }.onFailure { status = "Could not restore backup: ${it.message}" }
+                    val a = JSONArray(raw)
+                    messages = (0 until a.length()).map {
+                        val o = a.getJSONObject(it)
+                        ChatMessage(o.getString("role"), o.getString("text"))
+                    }
+                    save(messages)
+                }.onFailure { status = "Backup could not be opened: ${it.message}" }
             }
+
             MaterialTheme(colorScheme = darkColorScheme(
-                primary = Color(0xFF9BB7FF), secondary = Color(0xFFB9A7FF),
-                background = Color(0xFF090D18), surface = Color(0xFF151C2C)
+                primary = Accent,
+                secondary = Color(0xFFB8A7F8),
+                background = Ink,
+                surface = Panel,
+                onBackground = Color(0xFFF2F2F4),
+                onSurface = Color(0xFFF2F2F4)
             )) {
-                Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF101A31), Color(0xFF080B13)))).padding(14.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                        Box(Modifier.size(42.dp).background(Brush.linearGradient(listOf(Color(0xFF74D7FF), Color(0xFF8877FF))), RoundedCornerShape(14.dp)), contentAlignment = Alignment.Center) {
-                            Text("G", color = Color.White, fontSize = 25.sp)
+                if (showSplash) {
+                    GaurSplash()
+                } else {
+                    Column(
+                        Modifier.fillMaxSize().background(Ink)
+                    ) {
+                        // ChatGPT-inspired, original Gaur AI conversation header.
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(onClick = { status = "Gaur AI • Offline assistant" }) {
+                                Icon(Icons.Default.Menu, "Menu", tint = Color.White)
+                            }
+                            Text("Gaur AI", Modifier.weight(1f), color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+                            IconButton(onClick = { messages = emptyList(); save(messages); status = "This conversation was cleared." }) {
+                                Icon(Icons.Default.DeleteOutline, "Clear conversation", tint = Muted)
+                            }
+                            IconButton(onClick = { backup.launch("gaur-ai-chat-backup.json") }) {
+                                Icon(Icons.Default.Settings, "Backup settings", tint = Muted)
+                            }
                         }
-                        Spacer(Modifier.width(10.dp))
-                        Column(Modifier.weight(1f)) { Text("Gaur AI", style = MaterialTheme.typography.titleLarge); Text("Private • On-device assistant", color = Color.LightGray, fontSize = 11.sp) }
-                        IconButton(onClick = { messages = emptyList(); save(messages) }) { Icon(Icons.Default.Delete, "Clear chat") }
-                        IconButton(onClick = { backup.launch("gaur-ai-chat-backup.json") }) { Icon(Icons.Default.Settings, "Backup and restore") }
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(selected = mode=="Lite", onClick = { mode="Lite"; modelReady=File(filesDir,"lite.task").exists(); status="Lite model selected. Load its .task file if needed." }, label={Text("Lite")})
-                        FilterChip(selected = mode=="Advanced", onClick = { mode="Advanced"; modelReady=File(filesDir,"advanced.task").exists(); status="Advanced model selected. Load its .task file if needed." }, label={Text("Advanced")})
-                        Spacer(Modifier.weight(1f))
-                        TextButton(onClick = { pickModel.launch(arrayOf("*/*")) }) { Text("Load model") }
-                    }
-                    Text(status, color=Color(0xFFB9C7E5), fontSize=11.sp)
-                    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                        TextButton(onClick={restore.launch(arrayOf("application/json","*/*"))}) { Text("Restore backup") }
-                        TextButton(onClick={ messages=emptyList(); save(messages) }) { Text("Delete all chats") }
-                    }
-                    HorizontalDivider(color=Color(0x334C6599))
-                    LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding=PaddingValues(vertical=12.dp), verticalArrangement=Arrangement.spacedBy(10.dp)) {
-                        if (messages.isEmpty()) item { Column(Modifier.fillMaxWidth().padding(top=48.dp), horizontalAlignment=Alignment.CenterHorizontally) {
-                            Text("Hello, I'm Gaur AI", style=MaterialTheme.typography.headlineSmall, color=Color.White)
-                            Text("Load an offline model, then ask anything.", color=Color.LightGray)
-                        } }
-                        items(messages) { msg ->
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement=if(msg.role=="user") Arrangement.End else Arrangement.Start) {
-                                Surface(color=if(msg.role=="user") Color(0xFF344D79) else Color(0xCC1C2940), shape=RoundedCornerShape(18.dp), modifier=Modifier.widthIn(max=310.dp)) {
-                                    Text(msg.text, Modifier.padding(13.dp), color=Color.White)
+                        HorizontalDivider(color = Color(0xFF303238))
+
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            ModePill("Lite", mode == "Lite") {
+                                mode = "Lite"
+                                modelReady = loadedMode == "Lite" && File(filesDir, "lite.task").exists()
+                                status = if (modelReady) "Lite model ready • On-device" else "Select a Lite .task model."
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            ModePill("Advanced", mode == "Advanced") {
+                                mode = "Advanced"
+                                modelReady = loadedMode == "Advanced" && File(filesDir, "advanced.task").exists()
+                                status = if (modelReady) "Advanced model ready • On-device" else "Select an Advanced .task model."
+                            }
+                            Spacer(Modifier.weight(1f))
+                            TextButton(onClick = { pickModel.launch(arrayOf("*/*")) }) {
+                                Text(if (modelReady) "Change model" else "Load model", color = Accent)
+                            }
+                        }
+                        Text(status, Modifier.padding(horizontal = 18.dp, vertical = 2.dp), color = Muted, fontSize = 11.sp)
+
+                        LazyColumn(
+                            Modifier.weight(1f).fillMaxWidth(),
+                            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 20.dp, bottom = 18.dp),
+                            verticalArrangement = Arrangement.spacedBy(18.dp)
+                        ) {
+                            if (messages.isEmpty()) {
+                                item {
+                                    Column(
+                                        Modifier.fillMaxWidth().padding(top = 54.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        GaurMark(76)
+                                        Spacer(Modifier.height(22.dp))
+                                        Text("What can I help with?", color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.SemiBold)
+                                        Spacer(Modifier.height(8.dp))
+                                        Text("Your private AI assistant, right on your device.", color = Muted, fontSize = 13.sp)
+                                        Spacer(Modifier.height(28.dp))
+                                        SuggestionCard("Study & learn", "Explain a difficult topic in simple words") { prompt = "Explain a difficult topic in simple words." }
+                                        Spacer(Modifier.height(9.dp))
+                                        SuggestionCard("Coding", "Help me understand and write code") { prompt = "Help me understand this coding problem." }
+                                        Spacer(Modifier.height(9.dp))
+                                        SuggestionCard("Writing", "Plan, improve or summarize text") { prompt = "Help me improve my writing." }
+                                    }
+                                }
+                            }
+                            items(messages) { msg ->
+                                if (msg.role == "user") {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                        Surface(color = Color(0xFF30343B), shape = RoundedCornerShape(22.dp), modifier = Modifier.widthIn(max = 310.dp)) {
+                                            Text(msg.text, Modifier.padding(horizontal = 16.dp, vertical = 12.dp), color = Color.White, fontSize = 15.sp)
+                                        }
+                                    }
+                                } else {
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+                                        GaurMark(28)
+                                        Spacer(Modifier.width(11.dp))
+                                        Text(msg.text, Modifier.weight(1f).padding(top = 3.dp), color = Color(0xFFE7E7EA), fontSize = 15.sp, lineHeight = 22.sp)
+                                    }
+                                }
+                            }
+                            if (busy) item {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    GaurMark(28)
+                                    Spacer(Modifier.width(12.dp))
+                                    Text("Thinking…", color = Muted, fontSize = 14.sp)
                                 }
                             }
                         }
+
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
+                            Row(
+                                Modifier.fillMaxWidth().background(Color(0xFF25272C), RoundedCornerShape(28.dp)).padding(start = 16.dp, end = 7.dp, top = 6.dp, bottom = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                TextField(
+                                    value = prompt,
+                                    onValueChange = { prompt = it },
+                                    modifier = Modifier.weight(1f),
+                                    placeholder = { Text("Message Gaur AI", color = Muted) },
+                                    maxLines = 5,
+                                    colors = TextFieldDefaults.colors(
+                                        focusedContainerColor = Color.Transparent,
+                                        unfocusedContainerColor = Color.Transparent,
+                                        focusedIndicatorColor = Color.Transparent,
+                                        unfocusedIndicatorColor = Color.Transparent,
+                                        cursorColor = Accent
+                                    )
+                                )
+                                IconButton(
+                                    enabled = prompt.isNotBlank() && !busy,
+                                    onClick = {
+                                        val q = prompt.trim()
+                                        prompt = ""
+                                        messages = messages + ChatMessage("user", q)
+                                        save(messages)
+                                        busy = true
+                                        Thread {
+                                            val answer = try {
+                                                if (engine == null || loadedMode != mode) {
+                                                    "Please load a compatible .task model for $mode mode first. Gaur AI does not use an online API."
+                                                } else engine!!.generateResponse(q)
+                                            } catch (e: Exception) {
+                                                "I couldn't generate a response: ${e.message ?: "model error"}"
+                                            }
+                                            runOnUiThread {
+                                                messages = messages + ChatMessage("assistant", answer)
+                                                save(messages)
+                                                busy = false
+                                            }
+                                        }.start()
+                                    },
+                                    modifier = Modifier.size(42.dp).background(if (prompt.isNotBlank() && !busy) Accent else Color(0xFF44474E), CircleShape)
+                                ) {
+                                    Icon(Icons.Default.ArrowUpward, "Send", tint = Color(0xFF17191D))
+                                }
+                            }
+                            Text(
+                                "Gaur AI can make mistakes. Offline answers depend on the model you load.",
+                                Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 3.dp),
+                                color = Color(0xFF777A83), fontSize = 10.sp
+                            )
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                                TextButton(onClick = { restore.launch(arrayOf("application/json", "*/*")) }) { Text("Restore backup", color = Muted, fontSize = 11.sp) }
+                                TextButton(onClick = { messages = emptyList(); save(messages); status = "All messages deleted." }) { Text("Delete chat", color = Muted, fontSize = 11.sp) }
+                            }
+                        }
                     }
-                    Row(verticalAlignment=Alignment.CenterVertically, modifier=Modifier.fillMaxWidth().background(Color(0xCC182238), RoundedCornerShape(26.dp)).padding(horizontal=8.dp, vertical=4.dp)) {
-                        TextField(value=prompt, onValueChange={prompt=it}, modifier=Modifier.weight(1f), placeholder={Text("Message Gaur AI…")}, maxLines=5, colors=TextFieldDefaults.colors(focusedContainerColor=Color.Transparent, unfocusedContainerColor=Color.Transparent))
-                        IconButton(enabled=prompt.isNotBlank() && !busy, onClick={
-                            val q=prompt.trim(); prompt=""; messages=messages+ChatMessage("user",q); save(messages); busy=true
-                            Thread {
-                                val answer = try {
-                                    val f=File(filesDir, if(mode=="Lite") "lite.task" else "advanced.task")
-                                    if(engine==null || !f.exists()) "Please load a compatible offline .task model for $mode mode first. No internet API is used."
-                                    else engine!!.generateResponse(q)
-                                } catch(e: Exception) { "I couldn't generate a response: ${e.message}" }
-                                runOnUiThread { messages=messages+ChatMessage("assistant",answer); save(messages); busy=false }
-                            }.start()
-                        }) { Icon(Icons.Default.Send, "Send", tint=Color(0xFF9BB7FF)) }
-                    }
-                    Text("Offline inference • Chats stay on this device unless you export a backup", color=Color.Gray, fontSize=10.sp, modifier=Modifier.padding(6.dp))
                 }
             }
         }
     }
-    override fun onDestroy() { engine?.close(); super.onDestroy() }
+
+    override fun onDestroy() {
+        engine?.close()
+        super.onDestroy()
+    }
+}
+
+@Composable
+private fun GaurMark(size: Int) {
+    Box(
+        Modifier.size(size.dp).background(
+            Brush.linearGradient(listOf(Color(0xFF9BCBFF), Color(0xFF9B8BFF), Color(0xFFB7A4F6))),
+            RoundedCornerShape((size * 0.30f).dp)
+        ),
+        contentAlignment = Alignment.Center
+    ) {
+        Text("G", color = Color(0xFF101114), fontSize = (size * 0.62f).sp, fontWeight = FontWeight.ExtraBold)
+    }
+}
+
+@Composable
+private fun GaurSplash() {
+    val infinite = rememberInfiniteTransition(label = "logoPulse")
+    val pulse by infinite.animateFloat(
+        initialValue = 0.94f,
+        targetValue = 1.06f,
+        animationSpec = infiniteRepeatable(tween(850, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "pulse"
+    )
+    var visible by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { visible = true }
+    Column(
+        Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF191D2A), Ink))),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Box(Modifier.scale(pulse).size(112.dp), contentAlignment = Alignment.Center) { GaurMark(112) }
+        Spacer(Modifier.height(25.dp))
+        Text("Gaur AI", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold, modifier = Modifier.alpha(if (visible) 1f else 0f))
+        Spacer(Modifier.height(7.dp))
+        Text("YOUR AI. YOUR DEVICE.", color = Muted, fontSize = 10.sp, letterSpacing = 3.sp)
+    }
+}
+
+@Composable
+private fun ModePill(label: String, selected: Boolean, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        color = if (selected) Color(0xFF303A50) else Color(0xFF202126),
+        shape = RoundedCornerShape(50),
+        border = if (selected) androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF657DAF)) else null
+    ) {
+        Text(label, Modifier.padding(horizontal = 15.dp, vertical = 8.dp), color = if (selected) Color.White else Muted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+@Composable
+private fun SuggestionCard(title: String, subtitle: String, onClick: () -> Unit) {
+    Surface(
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
+        color = Color(0xFF1C1E23),
+        shape = RoundedCornerShape(16.dp),
+        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF303238))
+    ) {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 13.dp)) {
+            Text(title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(3.dp))
+            Text(subtitle, color = Muted, fontSize = 11.sp)
+        }
+    }
 }
