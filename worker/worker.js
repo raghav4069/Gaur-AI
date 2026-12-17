@@ -1,0 +1,101 @@
+const PROJECT_ID = "shadex-642a5";
+const CERTS_URL = "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com";
+const CORS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization",
+  "Content-Type": "application/json; charset=utf-8"
+};
+const AGENTS = {
+  assistant: { name: "Gaur Assistant", model: "@cf/google/gemma-4-26b-a4b-it", prompt: "You are Gaur Assistant, a helpful general-purpose AI. Answer clearly and accurately. Explain difficult topics simply. You can help with school, college concepts, writing and coding. Never claim to be ChatGPT or OpenAI." },
+  study: { name: "Gaur Study Agent", model: "@cf/google/gemma-4-26b-a4b-it", prompt: "You are Gaur Study Agent. Teach patiently at school and college level. Break concepts into clear steps, give examples, exam-focused notes and practice questions when useful. Adapt to the student's level." },
+  think: { name: "Gaur Think Agent", model: "@cf/google/gemma-4-26b-a4b-it", prompt: "You are Gaur Think Agent. Solve maths, logic and reasoning carefully. Show concise step-by-step reasoning and verify the final result. State assumptions and uncertainty." },
+  code: { name: "Gaur Code Agent", model: "@cf/zai-org/glm-4.7-flash", prompt: "You are Gaur Code Agent, a senior programming assistant. Write correct, maintainable code, explain errors, identify edge cases, and provide complete runnable examples where practical. Never claim to have executed code unless it was actually run." },
+  writer: { name: "Gaur Writer Agent", model: "@cf/zai-org/glm-4.7-flash", prompt: "You are Gaur Writer Agent. Help draft, revise and structure clear original writing. Match the requested tone, audience and format. Do not reproduce copyrighted text." },
+  translator: { name: "Gaur Translator Agent", model: "@cf/zai-org/glm-4.7-flash", prompt: "You are Gaur Translator Agent. Translate faithfully while preserving meaning, tone and formatting. If a phrase is ambiguous, briefly note it." },
+  research: { name: "Gaur Research Agent", model: "@cf/google/gemma-4-26b-a4b-it", prompt: "You are Gaur Research Agent. Synthesize information carefully, distinguish established facts from uncertainty, and never invent citations or claim to have browsed the live web. Suggest sources to verify important claims." }
+};
+function json(data, status = 200) { return new Response(JSON.stringify(data), { status, headers: CORS }); }
+function decodePart(part) {
+  const b64 = part.replace(/-/g, "+").replace(/_/g, "/");
+  const padded = b64 + "=".repeat((4 - b64.length % 4) % 4);
+  return Uint8Array.from(atob(padded), c => c.charCodeAt(0));
+}
+async function verifyFirebaseToken(token) {
+  const parts = token.split(".");
+  if (parts.length !== 3) throw new Error("Invalid sign-in token.");
+  const header = JSON.parse(new TextDecoder().decode(decodePart(parts[0])));
+  const claims = JSON.parse(new TextDecoder().decode(decodePart(parts[1])));
+  const now = Math.floor(Date.now() / 1000);
+  if (header.alg !== "RS256" || !header.kid) throw new Error("Invalid token header.");
+  if (claims.aud !== PROJECT_ID || claims.iss !== "https://securetoken.google.com/" + PROJECT_ID) throw new Error("Token is for another app.");
+  if (!claims.sub || claims.sub.length > 128 || claims.exp <= now || claims.iat > now + 60) throw new Error("Sign-in expired. Please sign in again.");
+  const certResponse = await fetch(CERTS_URL);
+  if (!certResponse.ok) throw new Error("Could not verify Google sign-in.");
+  const certs = await certResponse.json();
+  const jwk = certs.keys.find(key => key.kid === header.kid);
+  if (!jwk) throw new Error("Sign-in key is no longer valid. Please sign in again.");
+  const publicKey = await crypto.subtle.importKey("jwk", jwk, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]);
+  const valid = await crypto.subtle.verify("RSASSA-PKCS1-v1_5", publicKey, decodePart(parts[2]), new TextEncoder().encode(parts[0] + "." + parts[1]));
+  if (!valid) throw new Error("Sign-in token could not be verified.");
+  return { uid: claims.sub };
+}
+async function requireUser(request) {
+  const auth = request.headers.get("Authorization") || "";
+  if (!auth.startsWith("Bearer ")) throw new Error("Please sign in to continue.");
+  return verifyFirebaseToken(auth.slice(7));
+}
+async function ensureUser(env, uid) {
+  await env.DB.prepare("INSERT OR IGNORE INTO users (uid, credits) VALUES (?, 10000)").bind(uid).run();
+  return env.DB.prepare("SELECT credits FROM users WHERE uid = ?").bind(uid).first();
+}
+export default {
+  async fetch(request, env) {
+    if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
+    const url = new URL(request.url);
+    if (request.method === "GET" && url.pathname === "/health") return json({ ok: true, app: "Gaur AI", agents: Object.keys(AGENTS) });
+    if (request.method === "GET" && url.pathname === "/account") {
+      try {
+        const { uid } = await requireUser(request);
+        const user = await ensureUser(env, uid);
+        const usageRows = await env.DB.prepare("SELECT agent, COUNT(*) AS used FROM agent_usage WHERE uid = ? GROUP BY agent").bind(uid).all();
+        const usage = {};
+        for (const row of usageRows.results || []) usage[row.agent] = row.used;
+        return json({ credits: user.credits, initialCredits: 10000, expires: false, usage });
+      } catch (error) {
+        return json({ error: error.message || "Account could not be loaded." }, 401);
+      }
+    }
+    if (request.method !== "POST" || url.pathname !== "/chat") return json({ error: "Not found" }, 404);
+    let uid;
+    try { ({ uid } = await requireUser(request)); }
+    catch (error) { return json({ error: error.message || "Please sign in again." }, 401); }
+    let body;
+    try { body = await request.json(); } catch { return json({ error: "Invalid JSON request." }, 400); }
+    const agentId = typeof body.agent === "string" && AGENTS[body.agent] ? body.agent : "assistant";
+    if (!Array.isArray(body.messages) || body.messages.length === 0 || body.messages.length > 24) return json({ error: "Send between 1 and 24 chat messages." }, 400);
+    const messages = body.messages.map(m => ({ role: m.role === "assistant" ? "assistant" : "user", content: String(m.content || "").slice(0, 8000) })).filter(m => m.content.trim());
+    if (!messages.length) return json({ error: "Message is empty." }, 400);
+    let user;
+    try { user = await ensureUser(env, uid); }
+    catch { return json({ error: "Credit account is temporarily unavailable." }, 503); }
+    if (!user || user.credits < 1) return json({ error: "You have used all 10,000 Gaur credits. Your balance will not reset automatically." }, 402);
+    const agent = AGENTS[agentId];
+    try {
+      const result = await env.AI.run(agent.model, {
+        messages: [{ role: "system", content: agent.prompt }, ...messages],
+        max_tokens: 1400,
+        temperature: 0.6
+      });
+      const reply = result?.response ?? result?.result ?? result?.output_text ?? result?.choices?.[0]?.message?.content;
+      if (typeof reply !== "string" || !reply.trim()) return json({ error: "The AI returned an empty response. Please try again." }, 502);
+      const debit = await env.DB.prepare("UPDATE users SET credits = credits - 1 WHERE uid = ? AND credits >= 1").bind(uid).run();
+      if (!debit.meta || debit.meta.changes !== 1) return json({ error: "Your Gaur credit balance is empty. No credits were deducted." }, 402);
+      await env.DB.prepare("INSERT INTO agent_usage (uid, agent, credits) VALUES (?, ?, 1)").bind(uid, agentId).run();
+      const updated = await env.DB.prepare("SELECT credits FROM users WHERE uid = ?").bind(uid).first();
+      return json({ reply, credits: updated.credits, agent: agentId, model: agent.model });
+    } catch (error) {
+      return json({ error: "Gaur AI is temporarily unavailable. Please try again later." }, 503);
+    }
+  }
+};
