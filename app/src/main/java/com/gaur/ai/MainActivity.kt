@@ -400,6 +400,53 @@ private fun GaurMark(size: Int) {
 }
 
 @Composable
+private fun Gaur3DMark(size: Int) {
+    Box(
+        Modifier.size(size.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            Modifier.offset(y = (size * 0.075f).dp)
+                .size((size * 0.94f).dp)
+                .background(Color(0xFF514B83), RoundedCornerShape((size * 0.30f).dp))
+        )
+        Box(
+            Modifier.size((size * 0.94f).dp)
+                .background(
+                    Brush.linearGradient(
+                        listOf(Color(0xFFE0EEFF), Color(0xFF9BCBFF), Color(0xFF8878D8))
+                    ),
+                    RoundedCornerShape((size * 0.30f).dp)
+                )
+                .padding((size * 0.035f).dp)
+                .background(
+                    Brush.linearGradient(
+                        listOf(Color(0xFF9BCBFF), Color(0xFF9B8BFF), Color(0xFFB7A4F6))
+                    ),
+                    RoundedCornerShape((size * 0.27f).dp)
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Box(
+                Modifier.fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.White.copy(alpha = 0.25f), Color.Transparent, Color.Black.copy(alpha = 0.12f))
+                        ),
+                        RoundedCornerShape((size * 0.27f).dp)
+                    )
+            )
+            Text(
+                "G",
+                color = Color(0xFF101114),
+                fontSize = (size * 0.62f).sp,
+                fontWeight = FontWeight.ExtraBold
+            )
+        }
+    }
+}
+
+@Composable
 private fun GaurSplash() {
     val infinite = rememberInfiniteTransition(label = "logoPulse")
     val pulse by infinite.animateFloat(
@@ -415,7 +462,7 @@ private fun GaurSplash() {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        Box(Modifier.scale(pulse).size(112.dp), contentAlignment = Alignment.Center) { GaurMark(112) }
+        Box(Modifier.scale(pulse).size(112.dp), contentAlignment = Alignment.Center) { Gaur3DMark(112) }
         Spacer(Modifier.height(25.dp))
         Text("Gaur AI", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold, modifier = Modifier.alpha(if (visible) 1f else 0f))
         Spacer(Modifier.height(7.dp))
