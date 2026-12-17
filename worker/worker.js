@@ -82,18 +82,48 @@ export default {
     if (!user || user.credits < 1) return json({ error: "You have used all 10,000 Gaur credits. Your balance will not reset automatically." }, 402);
     const agent = AGENTS[agentId];
     try {
-      const result = await env.AI.run(agent.model, {
-        messages: [{ role: "system", content: agent.prompt }, ...messages],
-        max_tokens: 1400,
-        temperature: 0.6
-      });
-      const reply = result?.response ?? result?.result ?? result?.output_text ?? result?.choices?.[0]?.message?.content;
-      if (typeof reply !== "string" || !reply.trim()) return json({ error: "The AI returned an empty response. Please try again." }, 502);
+      let reply = "";
+      let provider = "cloudflare";
+      try {
+        const result = await env.AI.run(agent.model, {
+          messages: [{ role: "system", content: agent.prompt }, ...messages],
+          max_tokens: 1400,
+          temperature: 0.6
+        });
+        reply = result?.response ?? result?.result ?? result?.output_text ?? result?.choices?.[0]?.message?.content ?? "";
+        if (typeof reply !== "string" || !reply.trim()) throw new Error("Cloudflare returned an empty response.");
+      } catch (cloudflareError) {
+        if (!env.REWIND_API_KEY) {
+          return json({ error: "Cloudflare AI is unavailable and the Rewind backup key has not been configured yet." }, 503);
+        }
+        const fallback = await fetch("https://api.rewind.ai/v1/chat/completions/", {
+          method: "POST",
+          headers: {
+            "Authorization": "Bearer " + env.REWIND_API_KEY,
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify({
+            model: "qwen/qwen3.5-9b",
+            messages: [{ role: "system", content: agent.prompt }, ...messages],
+            max_tokens: 1400,
+            temperature: 0.6
+          })
+        });
+        const fallbackData = await fallback.json().catch(() => ({}));
+        if (!fallback.ok) {
+          return json({ error: "Both AI providers are currently unavailable. Please try again later." }, 503);
+        }
+        reply = fallbackData?.choices?.[0]?.message?.content ?? "";
+        provider = "rewind";
+        if (typeof reply !== "string" || !reply.trim()) {
+          return json({ error: "The backup AI returned an empty response." }, 502);
+        }
+      }
       const debit = await env.DB.prepare("UPDATE users SET credits = credits - 1 WHERE uid = ? AND credits >= 1").bind(uid).run();
       if (!debit.meta || debit.meta.changes !== 1) return json({ error: "Your Gaur credit balance is empty. No credits were deducted." }, 402);
       await env.DB.prepare("INSERT INTO agent_usage (uid, agent, credits) VALUES (?, ?, 1)").bind(uid, agentId).run();
       const updated = await env.DB.prepare("SELECT credits FROM users WHERE uid = ?").bind(uid).first();
-      return json({ reply, credits: updated.credits, agent: agentId, model: agent.model });
+      return json({ reply, credits: updated.credits, agent: agentId, model: agent.model, provider });
     } catch (error) {
       return json({ error: "Gaur AI is temporarily unavailable. Please try again later." }, 503);
     }
