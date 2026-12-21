@@ -48,7 +48,7 @@ import kotlinx.coroutines.delay
 private val Ink = Color(0xFF101114)
 private val Panel = Color(0xFF1B1D21)
 private val Muted = Color(0xFF9B9DA5)
-private val Accent = Color(0xFFB6C8FF)
+private val Accent = Color(0xFF438CFF)
 
 data class ChatMessage(val role: String, val text: String)
 data class ChatConversation(val id: String, val title: String, val messages: List<ChatMessage>)
@@ -415,7 +415,7 @@ class MainActivity : ComponentActivity() {
 
             MaterialTheme(colorScheme = darkColorScheme(
                 primary = appAccent,
-                secondary = Color(0xFFB8A7F8),
+                secondary = Color(0xFF78B5FF),
                 background = Ink,
                 surface = Panel,
                 onBackground = Color(0xFFF2F2F4),
